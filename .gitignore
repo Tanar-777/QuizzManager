@@ -32,6 +32,7 @@ Thumbs.db
 .claude/
 .superpowers/
 docs/superpowers/
+.worktrees/
 
 # App config (stored in AppData, not in the repo)
 app_config.json
