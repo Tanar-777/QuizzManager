@@ -15,17 +15,23 @@ from ui.theme import (
 
 
 class Sidebar(ctk.CTkFrame):
+    _ACTIVE   = dict(fg_color=ACCENT, text_color=TEXT_PRIMARY, border_width=0)
+    _INACTIVE = dict(fg_color="transparent", text_color=TEXT_SECONDARY,
+                     border_width=1, border_color="#2a3347")
+
     def __init__(
         self,
         parent,
         on_quiz_selected: Callable[[str, str], None],
         on_settings_changed: Callable[[dict], None],
+        on_mode_changed: Callable[[str], None],
         file_manager: FileManager,
         **kwargs,
     ):
         super().__init__(parent, **kwargs)
         self._on_quiz_selected = on_quiz_selected
         self._on_settings_changed = on_settings_changed
+        self._on_mode_changed = on_mode_changed
         self._fm = file_manager
         self._connected_paths: set[str] = set()
         self._build()
@@ -60,6 +66,35 @@ class Sidebar(ctk.CTkFrame):
         self.configure(fg_color=BG_SIDEBAR, width=240)
         self.pack_propagate(False)
 
+        # ── Navigation mode ───────────────────────────────────────────────────
+        nav = ctk.CTkFrame(self, fg_color="transparent")
+        nav.pack(fill="x", padx=10, pady=(10, 4))
+        nav.columnconfigure((0, 1, 2), weight=1)
+
+        self._btn_quizzes = ctk.CTkButton(
+            nav, text="📚 Quizzes", font=FONT_SIDEBAR,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT_PRIMARY,
+            command=lambda: self._switch_mode("quizzes"),
+        )
+        self._btn_quizzes.grid(row=0, column=0, padx=(0, 2), sticky="ew")
+
+        self._btn_import = ctk.CTkButton(
+            nav, text="📥 Import", font=FONT_SIDEBAR,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER, text_color=TEXT_SECONDARY,
+            border_width=1, border_color="#2a3347",
+            command=lambda: self._switch_mode("import"),
+        )
+        self._btn_import.grid(row=0, column=1, padx=2, sticky="ew")
+
+        self._btn_notes = ctk.CTkButton(
+            nav, text="📝 Notes", font=FONT_SIDEBAR,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER, text_color=TEXT_SECONDARY,
+            border_width=1, border_color="#2a3347",
+            command=lambda: self._switch_mode("notes"),
+        )
+        self._btn_notes.grid(row=0, column=2, padx=(2, 0), sticky="ew")
+
+        # ── Ouvrir un dossier cours ────────────────────────────────────────────
         ctk.CTkButton(
             self, text="+ Ouvrir un dossier cours",
             command=self._open_course, font=FONT_SIDEBAR,
@@ -74,6 +109,20 @@ class Sidebar(ctk.CTkFrame):
             on_settings_changed=self._on_settings_changed,
         )
         self._settings_panel.pack(fill="x", side="bottom")
+
+    # ── Mode switching ────────────────────────────────────────────────────────
+
+    def _switch_mode(self, mode: str) -> None:
+        self._btn_quizzes.configure(**(self._ACTIVE if mode == "quizzes" else self._INACTIVE))
+        self._btn_import.configure(**(self._ACTIVE  if mode == "import"  else self._INACTIVE))
+        self._btn_notes.configure(**(self._ACTIVE   if mode == "notes"   else self._INACTIVE))
+        self._on_mode_changed(mode)
+
+    def set_mode(self, mode: str) -> None:
+        """Permet au parent de forcer le mode actif sans déclencher le callback."""
+        self._btn_quizzes.configure(**(self._ACTIVE if mode == "quizzes" else self._INACTIVE))
+        self._btn_import.configure(**(self._ACTIVE  if mode == "import"  else self._INACTIVE))
+        self._btn_notes.configure(**(self._ACTIVE   if mode == "notes"   else self._INACTIVE))
 
     # ── Course open dialog ────────────────────────────────────────────────────
 

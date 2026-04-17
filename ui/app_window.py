@@ -3,9 +3,12 @@ import customtkinter as ctk
 
 from core.config_manager import ConfigManager
 from core.file_manager import FileManager
+from core.md_synthesizer import stub_claude_fn
 from core.models import Question
 from core.quiz_engine import QuizEngine
 from core.quiz_validator import QuizValidator
+from ui.import_view import ImportView
+from ui.notes_view import NotesView
 from ui.quiz_view import QuizView
 from ui.sidebar import Sidebar
 
@@ -21,6 +24,7 @@ class AppWindow(ctk.CTk):
         self._engine = QuizEngine()
         self._cfg = ConfigManager()
         self._validator = QuizValidator()
+        self._claude_fn: object = None   # sera remplacé par le module Claude quand disponible
 
         # Current quiz state
         self._current_course_path: Optional[str] = None
@@ -45,6 +49,7 @@ class AppWindow(ctk.CTk):
             self,
             on_quiz_selected=self._on_quiz_selected,
             on_settings_changed=self._on_settings_changed,
+            on_mode_changed=self._on_mode_changed,
             file_manager=self._fm,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsw")
@@ -54,6 +59,22 @@ class AppWindow(ctk.CTk):
             on_save=self._on_save,
         )
         self._quiz_view.grid(row=0, column=1, sticky="nsew")
+
+        self._import_view = ImportView(
+            self,
+            get_courses=self._sidebar.get_connected_paths,
+            get_claude_fn=self._get_claude_fn,
+        )
+        self._import_view.grid(row=0, column=1, sticky="nsew")
+        self._import_view.grid_remove()   # caché par défaut
+
+        self._notes_view = NotesView(
+            self,
+            get_courses=self._sidebar.get_connected_paths,
+            get_claude_fn=self._get_claude_fn,
+        )
+        self._notes_view.grid(row=0, column=1, sticky="nsew")
+        self._notes_view.grid_remove()    # caché par défaut
 
     # ── Config persistence ────────────────────────────────────────────────────
 
@@ -132,3 +153,23 @@ class AppWindow(ctk.CTk):
                 self._current_session,
                 results,
             )
+
+    # ── View switching ────────────────────────────────────────────────────────
+
+    def _on_mode_changed(self, mode: str) -> None:
+        self._quiz_view.grid_remove()
+        self._import_view.grid_remove()
+        self._notes_view.grid_remove()
+        if mode == "quizzes":
+            self._quiz_view.grid()
+        elif mode == "import":
+            self._import_view.grid()
+            self._import_view.refresh_courses()
+        else:  # notes
+            self._notes_view.grid()
+            self._notes_view.refresh()
+
+    def _get_claude_fn(self):
+        if self._claude_fn is not None:
+            return self._claude_fn
+        return stub_claude_fn
