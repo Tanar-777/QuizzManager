@@ -5,6 +5,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from core.file_manager import FileManager
+from core.llm_config import LLMConfigManager
 from ui.settings_panel import SettingsPanel
 from ui.theme import (
     BG_SIDEBAR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DIM, TEXT_QUIZ_BTN,
@@ -21,12 +22,14 @@ class Sidebar(ctk.CTkFrame):
         on_quiz_selected: Callable[[str, str], None],
         on_settings_changed: Callable[[dict], None],
         file_manager: FileManager,
+        llm_config_manager: LLMConfigManager,
         **kwargs,
     ):
         super().__init__(parent, **kwargs)
         self._on_quiz_selected = on_quiz_selected
         self._on_settings_changed = on_settings_changed
         self._fm = file_manager
+        self._llm_mgr = llm_config_manager
         self._connected_paths: set[str] = set()
         self._build()
 
@@ -60,11 +63,23 @@ class Sidebar(ctk.CTkFrame):
         self.configure(fg_color=BG_SIDEBAR, width=240)
         self.pack_propagate(False)
 
+        # Header row: course button + gear icon
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=10, pady=(12, 8))
+        header.columnconfigure(0, weight=1)
+
         ctk.CTkButton(
-            self, text="+ Ouvrir un dossier cours",
+            header, text="+ Ouvrir un dossier cours",
             command=self._open_course, font=FONT_SIDEBAR,
             fg_color=ACCENT, hover_color=ACCENT_HOVER,
-        ).pack(padx=10, pady=(12, 8), fill="x")
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        ctk.CTkButton(
+            header, text="⚙", width=32,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER,
+            font=FONT_SIDEBAR,
+            command=self._open_llm_settings,
+        ).grid(row=0, column=1)
 
         self._scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self._scroll.pack(fill="both", expand=True, padx=6, pady=4)
@@ -74,6 +89,12 @@ class Sidebar(ctk.CTkFrame):
             on_settings_changed=self._on_settings_changed,
         )
         self._settings_panel.pack(fill="x", side="bottom")
+
+    # ── LLM settings ──────────────────────────────────────────────────────────
+
+    def _open_llm_settings(self):
+        from ui.llm_settings_modal import LLMSettingsModal
+        LLMSettingsModal(self, self._llm_mgr)
 
     # ── Course open dialog ────────────────────────────────────────────────────
 

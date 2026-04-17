@@ -1,8 +1,10 @@
+import logging
 from typing import Optional
 import customtkinter as ctk
 
 from core.config_manager import ConfigManager
 from core.file_manager import FileManager
+from core.llm_config import LLMConfigManager
 from core.models import Question
 from core.quiz_engine import QuizEngine
 from core.quiz_validator import QuizValidator
@@ -20,6 +22,7 @@ class AppWindow(ctk.CTk):
         self._fm = FileManager()
         self._engine = QuizEngine()
         self._cfg = ConfigManager()
+        self._llm_cfg = LLMConfigManager(self._cfg)
         self._validator = QuizValidator()
 
         # Current quiz state
@@ -46,6 +49,7 @@ class AppWindow(ctk.CTk):
             on_quiz_selected=self._on_quiz_selected,
             on_settings_changed=self._on_settings_changed,
             file_manager=self._fm,
+            llm_config_manager=self._llm_cfg,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsw")
 
