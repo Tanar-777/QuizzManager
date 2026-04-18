@@ -149,6 +149,10 @@ class Sidebar(ctk.CTkFrame):
         self._scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self._scroll.pack(fill="both", expand=True, padx=6, pady=4)
 
+        # Conteneur des nœuds cours — détruit/recréé au changement de mode
+        self._course_container = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        self._course_container.pack(fill="x")
+
         self._settings_panel = SettingsPanel(
             self,
             on_settings_changed=self._on_settings_changed,
@@ -206,10 +210,9 @@ class Sidebar(ctk.CTkFrame):
 
     def _rebuild_course_tree(self) -> None:
         """Reconstruit l'arbre des cours pour le mode courant."""
-        # Supprimer tous les widgets sauf l'outline éventuel
-        for w in self._scroll.winfo_children():
-            if w is not self._outline_frame:
-                w.destroy()
+        self._course_container.destroy()
+        self._course_container = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        self._course_container.pack(fill="x")
         for norm in list(self._connected_paths):
             config = self._fm.load_config(norm)
             quizzes = self._fm.scan_quizzes(norm)
@@ -219,13 +222,13 @@ class Sidebar(ctk.CTkFrame):
         course_name = config.get("course_name", Path(course_path).name)
 
         toggle_label = ctk.CTkLabel(
-            self._scroll, text=f"▾ 📁 {course_name}",
+            self._course_container, text=f"▾ 📁 {course_name}",
             text_color=TEXT_PRIMARY, font=FONT_SIDEBAR,
             cursor="hand2", anchor="w",
         )
         toggle_label.pack(fill="x", padx=4, pady=(6, 0))
 
-        course_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        course_frame = ctk.CTkFrame(self._course_container, fg_color="transparent")
         course_frame.pack(fill="x", padx=(18, 0))
 
         def toggle(_event=None):
