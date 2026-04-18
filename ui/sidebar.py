@@ -210,9 +210,9 @@ class Sidebar(ctk.CTkFrame):
 
     def _rebuild_course_tree(self) -> None:
         """Reconstruit l'arbre des cours pour le mode courant."""
-        self._course_container.destroy()
-        self._course_container = ctk.CTkFrame(self._scroll, fg_color="transparent")
-        self._course_container.pack(fill="x")
+        # On vide le container existant (CTkFrame normal — winfo_children() fiable)
+        for w in self._course_container.winfo_children():
+            w.destroy()
         for norm in list(self._connected_paths):
             config = self._fm.load_config(norm)
             quizzes = self._fm.scan_quizzes(norm)
