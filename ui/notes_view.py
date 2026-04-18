@@ -5,13 +5,13 @@ from pathlib import Path
 from typing import Callable
 import customtkinter as ctk
 
-from core.md_reader import MdReader, SlideSection
+from core.md_reader import MdReader, NoteFile, SlideSection
 from ui.md_renderer import MdRenderer
 from ui.theme import (
-    BG_APP, BG_SIDEBAR, BG_HEADER, BG_CARD,
+    BG_APP, BG_HEADER, BG_CARD,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DIM, TEXT_EXPLAIN,
     ACCENT, ACCENT_HOVER, SIDEBAR_HOVER,
-    FONT_TITLE, FONT_SIDEBAR, FONT_SMALL,
+    FONT_TITLE, FONT_SMALL,
 )
 
 
@@ -19,44 +19,26 @@ class NotesView(ctk.CTkFrame):
     def __init__(
         self,
         parent,
-        get_courses: Callable[[], list[str]],
         get_claude_fn: Callable[[], Callable[[str], str]],
+        get_all_md_paths: Callable[[], list[Path]],
         **kwargs,
     ):
         kwargs.setdefault("fg_color", BG_APP)
         super().__init__(parent, **kwargs)
-        self._get_courses = get_courses
         self._get_claude_fn = get_claude_fn
+        self._get_all_md_paths = get_all_md_paths
         self._reader = MdReader()
-        self._current_note_file = None
+        self._current_note_file: NoteFile | None = None
         self._section_indices: dict[int, str] = {}
-        self._all_md_paths: list[Path] = []
         self._build()
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
     def _build(self) -> None:
-        self.grid_columnconfigure(0, weight=0, minsize=220)
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
-        # Panneau gauche : arbre fichiers
-        left = ctk.CTkFrame(self, fg_color=BG_SIDEBAR, width=220, corner_radius=0)
-        left.grid(row=0, column=0, sticky="nsw")
-        left.pack_propagate(False)
-        ctk.CTkLabel(left, text="Notes", font=FONT_TITLE,
-                     text_color=TEXT_PRIMARY, anchor="w").pack(
-            fill="x", padx=12, pady=(12, 6))
-        self._tree = ctk.CTkScrollableFrame(left, fg_color="transparent")
-        self._tree.pack(fill="both", expand=True, padx=4, pady=4)
-
-        # Panneau droit : contenu
-        right = ctk.CTkFrame(self, fg_color=BG_APP, corner_radius=0)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.grid_rowconfigure(1, weight=1)
-        right.grid_columnconfigure(0, weight=1)
-
-        hdr = ctk.CTkFrame(right, fg_color=BG_HEADER, corner_radius=0)
+        hdr = ctk.CTkFrame(self, fg_color=BG_HEADER, corner_radius=0)
         hdr.grid(row=0, column=0, sticky="ew")
         self._title_lbl = ctk.CTkLabel(
             hdr, text="Sélectionner une note",
@@ -65,7 +47,7 @@ class NotesView(ctk.CTkFrame):
         self._title_lbl.pack(side="left", padx=16, pady=10)
 
         self._textbox = ctk.CTkTextbox(
-            right, fg_color=BG_APP, text_color=TEXT_SECONDARY,
+            self, fg_color=BG_APP, text_color=TEXT_SECONDARY,
             font=("Segoe UI", 10), wrap="word", state="disabled",
         )
         self._textbox.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
@@ -74,92 +56,21 @@ class NotesView(ctk.CTkFrame):
             self._textbox,
             resolve_wikilink=self._resolve_wikilink,
         )
-        self._renderer.set_navigate_callback(self._open_note)
+        self._renderer.set_navigate_callback(self.open_note)
 
     # ── API publique ──────────────────────────────────────────────────────────
 
-    def refresh(self) -> None:
-        """Recharge l'arbre depuis les cours connectés. Appelé au switch mode."""
-        for w in self._tree.winfo_children():
-            w.destroy()
-        self._all_md_paths = []
-        for course_path in self._get_courses():
-            paths = self._reader.scan_course(course_path)
-            self._all_md_paths.extend(paths)
-            self._render_course_node(course_path, paths)
-
-    # ── Arbre fichiers ────────────────────────────────────────────────────────
-
-    def _render_course_node(self, course_path: str, paths: list[Path]) -> None:
-        name = Path(course_path).name
-        lbl = ctk.CTkLabel(
-            self._tree, text=f"▾ 📁 {name}",
-            text_color=TEXT_PRIMARY, font=FONT_SIDEBAR,
-            cursor="hand2", anchor="w",
-        )
-        lbl.pack(fill="x", padx=4, pady=(6, 0))
-        files_frame = ctk.CTkFrame(self._tree, fg_color="transparent")
-        files_frame.pack(fill="x", padx=(14, 0))
-
-        def toggle(_e=None):
-            if files_frame.winfo_ismapped():
-                files_frame.pack_forget()
-                lbl.configure(text=f"▸ 📁 {name}")
-            else:
-                files_frame.pack(fill="x", padx=(14, 0))
-                lbl.configure(text=f"▾ 📁 {name}")
-
-        lbl.bind("<Button-1>", toggle)
-
-        if not paths:
-            ctk.CTkLabel(
-                files_frame, text="Aucune note",
-                text_color=TEXT_DIM, font=FONT_SMALL,
-            ).pack(anchor="w", padx=4, pady=4)
-            return
-
-        for p in paths:
-            ctk.CTkButton(
-                files_frame, text=f"📄 {p.stem}", anchor="w",
-                fg_color="transparent", hover_color=SIDEBAR_HOVER,
-                text_color=TEXT_SECONDARY, font=FONT_SMALL,
-                command=lambda path=p: self._open_note(path),
-            ).pack(fill="x", pady=1)
-
-    # ── Ouverture d'une note ──────────────────────────────────────────────────
-
-    def _open_note(self, path: Path) -> None:
+    def open_note(self, path: Path) -> NoteFile:
+        """Ouvre et rend un fichier .md. Retourne le NoteFile parsé."""
         nf = self._reader.parse(path)
         self._current_note_file = nf
         self._title_lbl.configure(text=nf.stem)
         self._section_indices = self._renderer.render(nf)
         self._place_add_buttons(nf)
+        return nf
 
-    def _place_add_buttons(self, nf) -> None:
-        tw = self._textbox._textbox
-        tw.configure(state="normal")
-        for section in nf.sections:
-            idx = self._section_indices.get(section.number)
-            if idx is None:
-                continue
-            btn = ctk.CTkButton(
-                tw, text="+ note", width=58, height=18,
-                font=("Segoe UI", 8),
-                fg_color=BG_CARD, hover_color=SIDEBAR_HOVER, text_color=TEXT_DIM,
-                command=lambda s=section: self._open_modal(s),
-            )
-            tw.window_create(idx, window=btn)
-        tw.configure(state="disabled")
-
-    # ── Résolution wiki-liens ─────────────────────────────────────────────────
-
-    def _resolve_wikilink(self, name: str) -> Path | None:
-        nl = name.lower()
-        return next((p for p in self._all_md_paths if p.stem.lower() == nl), None)
-
-    # ── Modal ajout de note ───────────────────────────────────────────────────
-
-    def _open_modal(self, section: SlideSection) -> None:
+    def open_modal(self, section: SlideSection) -> None:
+        """Ouvre le modal d'édition pour une section donnée."""
         modal = ctk.CTkToplevel(self)
         modal.title(f"Note — Slide {section.number}")
         modal.geometry("460x400")
@@ -173,7 +84,6 @@ class NotesView(ctk.CTkFrame):
             text_color=TEXT_EXPLAIN, anchor="w",
         ).pack(fill="x", padx=16, pady=(14, 4))
 
-        # Aperçu slide (lecture seule)
         preview = ctk.CTkTextbox(
             modal, height=110, fg_color=BG_CARD,
             text_color=TEXT_DIM, font=("Segoe UI", 9), state="normal",
@@ -237,7 +147,7 @@ class NotesView(ctk.CTkFrame):
                 self._current_note_file.path, section.number, text,
             )
             modal.destroy()
-            self._open_note(self._current_note_file.path)
+            self.open_note(self._current_note_file.path)
 
         ctk.CTkButton(
             btns, text="Enregistrer",
@@ -245,3 +155,36 @@ class NotesView(ctk.CTkFrame):
             fg_color=ACCENT, hover_color=ACCENT_HOVER,
             text_color=TEXT_PRIMARY, command=_save,
         ).pack(side="right")
+
+    def scroll_to_section(self, section_number: int) -> None:
+        """Scrolle le textbox vers la section donnée."""
+        idx = self._section_indices.get(section_number)
+        if idx:
+            self._textbox._textbox.see(idx)
+
+    # ── Placement des boutons "+" ──────────────────────────────────────────────
+
+    def _place_add_buttons(self, nf: NoteFile) -> None:
+        tw = self._textbox._textbox
+        tw.configure(state="normal")
+        for section in nf.sections:
+            idx = self._section_indices.get(section.number)
+            if idx is None:
+                continue
+            btn = ctk.CTkButton(
+                tw, text="+ note", width=58, height=18,
+                font=("Segoe UI", 8),
+                fg_color=BG_CARD, hover_color=SIDEBAR_HOVER, text_color=TEXT_DIM,
+                command=lambda s=section: self.open_modal(s),
+            )
+            tw.window_create(idx, window=btn)
+        tw.configure(state="disabled")
+
+    # ── Résolution wiki-liens ─────────────────────────────────────────────────
+
+    def _resolve_wikilink(self, name: str) -> Path | None:
+        nl = name.lower()
+        return next(
+            (p for p in self._get_all_md_paths() if p.stem.lower() == nl),
+            None,
+        )

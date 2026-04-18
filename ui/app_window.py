@@ -1,8 +1,10 @@
+from pathlib import Path
 from typing import Optional
 import customtkinter as ctk
 
 from core.config_manager import ConfigManager
 from core.file_manager import FileManager
+from core.md_reader import MdReader
 from core.md_synthesizer import stub_claude_fn
 from core.models import Question
 from core.quiz_engine import QuizEngine
@@ -50,6 +52,7 @@ class AppWindow(ctk.CTk):
             on_quiz_selected=self._on_quiz_selected,
             on_settings_changed=self._on_settings_changed,
             on_mode_changed=self._on_mode_changed,
+            on_note_selected=self._on_note_selected,
             file_manager=self._fm,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsw")
@@ -66,23 +69,21 @@ class AppWindow(ctk.CTk):
             get_claude_fn=self._get_claude_fn,
         )
         self._import_view.grid(row=0, column=1, sticky="nsew")
-        self._import_view.grid_remove()   # caché par défaut
+        self._import_view.grid_remove()
 
         self._notes_view = NotesView(
             self,
-            get_courses=self._sidebar.get_connected_paths,
             get_claude_fn=self._get_claude_fn,
+            get_all_md_paths=self._get_all_md_paths,
         )
         self._notes_view.grid(row=0, column=1, sticky="nsew")
-        self._notes_view.grid_remove()    # caché par défaut
+        self._notes_view.grid_remove()
 
     # ── Config persistence ────────────────────────────────────────────────────
 
     def _restore_config(self):
         config = self._cfg.load()
-        # Restore settings first so they're available during quiz reload
         self._sidebar.load_settings(config.get("settings", {}))
-        # Restore connected courses
         for path in config.get("courses", []):
             self._sidebar.add_course(path)
 
@@ -132,6 +133,25 @@ class AppWindow(ctk.CTk):
             issues=self._current_issues,
         )
 
+    # ── Note loading ──────────────────────────────────────────────────────────
+
+    def _on_note_selected(self, course_path: str, note_path: Path) -> None:
+        self._on_mode_changed("notes")
+        nf = self._notes_view.open_note(note_path)
+        self._sidebar.set_note_outline(
+            note_stem=nf.stem,
+            sections=nf.sections,
+            on_scroll=self._notes_view.scroll_to_section,
+            on_edit=self._notes_view.open_modal,
+        )
+
+    def _get_all_md_paths(self) -> list[Path]:
+        reader = MdReader()
+        paths: list[Path] = []
+        for cp in self._sidebar.get_connected_paths():
+            paths.extend(reader.scan_course(cp))
+        return paths
+
     # ── Filtering ─────────────────────────────────────────────────────────────
 
     def _apply_filters(self, questions: list[Question], settings: dict) -> list[Question]:
@@ -167,7 +187,6 @@ class AppWindow(ctk.CTk):
             self._import_view.refresh_courses()
         else:  # notes
             self._notes_view.grid()
-            self._notes_view.refresh()
 
     def _get_claude_fn(self):
         if self._claude_fn is not None:

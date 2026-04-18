@@ -5,6 +5,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from core.file_manager import FileManager
+from core.md_reader import MdReader, SlideSection
 from ui.settings_panel import SettingsPanel
 from ui.theme import (
     BG_SIDEBAR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DIM, TEXT_QUIZ_BTN,
@@ -25,6 +26,7 @@ class Sidebar(ctk.CTkFrame):
         on_quiz_selected: Callable[[str, str], None],
         on_settings_changed: Callable[[dict], None],
         on_mode_changed: Callable[[str], None],
+        on_note_selected: Callable[[str, Path], None],
         file_manager: FileManager,
         **kwargs,
     ):
@@ -32,8 +34,11 @@ class Sidebar(ctk.CTkFrame):
         self._on_quiz_selected = on_quiz_selected
         self._on_settings_changed = on_settings_changed
         self._on_mode_changed = on_mode_changed
+        self._on_note_selected = on_note_selected
         self._fm = file_manager
         self._connected_paths: set[str] = set()
+        self._current_mode: str = "quizzes"
+        self._outline_frame: ctk.CTkFrame | None = None
         self._build()
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -59,6 +64,46 @@ class Sidebar(ctk.CTkFrame):
 
     def get_connected_paths(self) -> list[str]:
         return list(self._connected_paths)
+
+    def set_note_outline(
+        self,
+        note_stem: str,
+        sections: list[SlideSection],
+        on_scroll: Callable[[int], None],
+        on_edit: Callable[[SlideSection], None],
+    ) -> None:
+        """Affiche le plan de sections du fichier ouvert dans la sidebar."""
+        if self._outline_frame:
+            self._outline_frame.destroy()
+
+        self._outline_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        self._outline_frame.pack(fill="x", pady=(8, 0))
+
+        ctk.CTkLabel(
+            self._outline_frame, text=f"Plan — {note_stem}",
+            text_color=TEXT_DIM, font=FONT_TINY,
+        ).pack(anchor="w", padx=4, pady=(4, 2))
+
+        for s in sections:
+            row = ctk.CTkFrame(self._outline_frame, fg_color="transparent")
+            row.pack(fill="x")
+            row.columnconfigure(0, weight=1)
+
+            ctk.CTkButton(
+                row,
+                text=f"  Slide {s.number} — {s.title}",
+                anchor="w", fg_color="transparent",
+                hover_color=SIDEBAR_HOVER, text_color=TEXT_SECONDARY,
+                font=FONT_SMALL,
+                command=lambda n=s.number: on_scroll(n),
+            ).grid(row=0, column=0, sticky="ew")
+
+            ctk.CTkButton(
+                row, text="✏", width=24,
+                fg_color="transparent", hover_color=SIDEBAR_HOVER,
+                text_color=TEXT_DIM, font=FONT_SMALL,
+                command=lambda sec=s: on_edit(sec),
+            ).grid(row=0, column=1)
 
     # ── Build ─────────────────────────────────────────────────────────────────
 
@@ -116,6 +161,19 @@ class Sidebar(ctk.CTkFrame):
         self._btn_quizzes.configure(**(self._ACTIVE if mode == "quizzes" else self._INACTIVE))
         self._btn_import.configure(**(self._ACTIVE  if mode == "import"  else self._INACTIVE))
         self._btn_notes.configure(**(self._ACTIVE   if mode == "notes"   else self._INACTIVE))
+
+        # Nettoyer l'outline si on quitte le mode notes
+        if mode != "notes" and self._outline_frame:
+            self._outline_frame.destroy()
+            self._outline_frame = None
+
+        prev_mode = self._current_mode
+        self._current_mode = mode
+
+        # Ré-afficher l'arbre des cours si le mode change (notes ↔ quizzes)
+        if mode != prev_mode and mode in ("quizzes", "notes"):
+            self._rebuild_course_tree()
+
         self._on_mode_changed(mode)
 
     def set_mode(self, mode: str) -> None:
@@ -123,6 +181,7 @@ class Sidebar(ctk.CTkFrame):
         self._btn_quizzes.configure(**(self._ACTIVE if mode == "quizzes" else self._INACTIVE))
         self._btn_import.configure(**(self._ACTIVE  if mode == "import"  else self._INACTIVE))
         self._btn_notes.configure(**(self._ACTIVE   if mode == "notes"   else self._INACTIVE))
+        self._current_mode = mode
 
     # ── Course open dialog ────────────────────────────────────────────────────
 
@@ -143,7 +202,18 @@ class Sidebar(ctk.CTkFrame):
         quizzes = self._fm.scan_quizzes(norm)
         self._render_course(norm, config, quizzes)
 
-    # ── Course tree rendering ─────────────────────────────────────────────────
+    # ── Course tree ───────────────────────────────────────────────────────────
+
+    def _rebuild_course_tree(self) -> None:
+        """Reconstruit l'arbre des cours pour le mode courant."""
+        # Supprimer tous les widgets sauf l'outline éventuel
+        for w in self._scroll.winfo_children():
+            if w is not self._outline_frame:
+                w.destroy()
+        for norm in list(self._connected_paths):
+            config = self._fm.load_config(norm)
+            quizzes = self._fm.scan_quizzes(norm)
+            self._render_course(norm, config, quizzes)
 
     def _render_course(self, course_path: str, config: dict, quizzes: list[dict]):
         course_name = config.get("course_name", Path(course_path).name)
@@ -155,28 +225,36 @@ class Sidebar(ctk.CTkFrame):
         )
         toggle_label.pack(fill="x", padx=4, pady=(6, 0))
 
-        quiz_list_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
-        quiz_list_frame.pack(fill="x", padx=(18, 0))
+        course_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        course_frame.pack(fill="x", padx=(18, 0))
 
         def toggle(_event=None):
-            if quiz_list_frame.winfo_ismapped():
-                quiz_list_frame.pack_forget()
+            if course_frame.winfo_ismapped():
+                course_frame.pack_forget()
                 toggle_label.configure(text=f"▸ 📁 {course_name}")
             else:
-                quiz_list_frame.pack(fill="x", padx=(18, 0))
+                course_frame.pack(fill="x", padx=(18, 0))
                 toggle_label.configure(text=f"▾ 📁 {course_name}")
 
         toggle_label.bind("<Button-1>", toggle)
 
+        if self._current_mode == "notes":
+            self._render_notes_section(course_frame, course_path)
+            self._render_quizzes_section(course_frame, course_path, quizzes)
+        else:
+            self._render_quizzes_flat(course_frame, course_path, quizzes)
+
+    def _render_quizzes_flat(self, parent, course_path: str, quizzes: list[dict]):
+        """Rendu quizzes seuls (mode quizzes — comportement original)."""
         if not quizzes:
             ctk.CTkLabel(
-                quiz_list_frame, text="Aucun quiz trouvé",
+                parent, text="Aucun quiz trouvé",
                 text_color=TEXT_DIM, font=FONT_SMALL,
             ).pack(anchor="w", padx=4, pady=4)
             return
 
         ctk.CTkLabel(
-            quiz_list_frame, text="Templates",
+            parent, text="Templates",
             text_color=TEXT_DIM, font=FONT_TINY,
         ).pack(anchor="w", pady=(4, 2))
 
@@ -184,7 +262,57 @@ class Sidebar(ctk.CTkFrame):
             diff = quiz["meta"].get("difficulty", "")
             icon = DIFF_ICONS.get(diff, "⚪")
             ctk.CTkButton(
-                quiz_list_frame,
+                parent,
+                text=f"{icon} {quiz['name']}",
+                anchor="w",
+                fg_color="transparent", hover_color=SIDEBAR_HOVER,
+                text_color=TEXT_QUIZ_BTN, font=FONT_SMALL,
+                command=lambda cp=course_path, qp=quiz["path"]: self._on_quiz_selected(cp, qp),
+            ).pack(fill="x", pady=1)
+
+    def _render_notes_section(self, parent, course_path: str):
+        """Section 📖 Notes dans l'arbre unifié (mode notes)."""
+        notes_lbl = ctk.CTkLabel(
+            parent, text="📖 Notes",
+            text_color=TEXT_DIM, font=FONT_TINY,
+        )
+        notes_lbl.pack(anchor="w", pady=(4, 2))
+
+        paths = MdReader().scan_course(course_path)
+        if not paths:
+            ctk.CTkLabel(
+                parent, text="Aucune note (03_COURS/)",
+                text_color=TEXT_DIM, font=FONT_SMALL,
+            ).pack(anchor="w", padx=4, pady=2)
+            return
+
+        for p in paths:
+            ctk.CTkButton(
+                parent, text=f"📄 {p.stem}", anchor="w",
+                fg_color="transparent", hover_color=SIDEBAR_HOVER,
+                text_color=TEXT_SECONDARY, font=FONT_SMALL,
+                command=lambda cp=course_path, path=p: self._on_note_selected(cp, path),
+            ).pack(fill="x", pady=1)
+
+    def _render_quizzes_section(self, parent, course_path: str, quizzes: list[dict]):
+        """Section ❓ Quizzes dans l'arbre unifié (mode notes)."""
+        ctk.CTkLabel(
+            parent, text="❓ Quizzes",
+            text_color=TEXT_DIM, font=FONT_TINY,
+        ).pack(anchor="w", pady=(8, 2))
+
+        if not quizzes:
+            ctk.CTkLabel(
+                parent, text="Aucun quiz",
+                text_color=TEXT_DIM, font=FONT_SMALL,
+            ).pack(anchor="w", padx=4, pady=2)
+            return
+
+        for quiz in quizzes:
+            diff = quiz["meta"].get("difficulty", "")
+            icon = DIFF_ICONS.get(diff, "⚪")
+            ctk.CTkButton(
+                parent,
                 text=f"{icon} {quiz['name']}",
                 anchor="w",
                 fg_color="transparent", hover_color=SIDEBAR_HOVER,
