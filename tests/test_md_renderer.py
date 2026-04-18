@@ -27,6 +27,11 @@ def _setup(tmp_path, content=SAMPLE):
     return root, nf, tb
 
 
+def _teardown(root):
+    root.update()
+    root.destroy()
+
+
 def test_render_inserts_content(tmp_path):
     root, nf, tb = _setup(tmp_path)
     renderer = MdRenderer(tb, resolve_wikilink=lambda n: None)
@@ -35,7 +40,7 @@ def test_render_inserts_content(tmp_path):
     assert "Summary" in text
     assert "Introduction" in text
     assert "idée 1" in text
-    root.destroy()
+    _teardown(root)
 
 
 def test_render_returns_section_indices(tmp_path):
@@ -44,7 +49,7 @@ def test_render_returns_section_indices(tmp_path):
     indices = renderer.render(nf)
     assert 1 in indices
     assert 2 in indices
-    root.destroy()
+    _teardown(root)
 
 
 def test_wikilink_tag_created(tmp_path):
@@ -56,4 +61,4 @@ def test_wikilink_tag_created(tmp_path):
     renderer.render(nf)
     tags = tb._textbox.tag_names()
     assert any("wiki_" in t for t in tags)
-    root.destroy()
+    _teardown(root)
