@@ -67,6 +67,7 @@ class AppWindow(ctk.CTk):
             self,
             get_courses=self._sidebar.get_connected_paths,
             get_claude_fn=self._get_claude_fn,
+            get_synthesis_prompt=self._get_synthesis_prompt,
         )
         self._import_view.grid(row=0, column=1, sticky="nsew")
         self._import_view.grid_remove()
@@ -194,6 +195,12 @@ class AppWindow(ctk.CTk):
     def _get_notes_system_prompt(self) -> str:
         try:
             return self._prompt_mgr.load("Assistant notes")
+        except Exception:
+            return ""
+
+    def _get_synthesis_prompt(self) -> str:
+        try:
+            return self._prompt_mgr.load("Synthèse slides")
         except Exception:
             return ""
 

@@ -24,6 +24,7 @@ class ImportView(ctk.CTkFrame):
         parent,
         get_courses: Callable[[], list[str]],
         get_claude_fn: Callable[[], Callable[[str], str] | None],
+        get_synthesis_prompt: Callable[[], str] | None = None,
         **kwargs,
     ):
         kwargs.setdefault("fg_color", BG_APP)
@@ -31,6 +32,7 @@ class ImportView(ctk.CTkFrame):
 
         self._get_courses = get_courses
         self._get_claude_fn = get_claude_fn
+        self._get_synthesis_prompt = get_synthesis_prompt
         self._pdf_path: str | None = None
         self._running = False
 
@@ -410,6 +412,10 @@ class ImportView(ctk.CTkFrame):
             # ── Étape 2 — Synthèse ────────────────────────────────────────────
             self.after(0, lambda: self._log("Démarrage de la synthèse…", TEXT_EXPLAIN))
 
+            synthesis_prompt = (
+                self._get_synthesis_prompt() if self._get_synthesis_prompt else ""
+            ) or None
+
             synth_result = synthesizer.synthesize(
                 txt_path=txt_path,
                 course_path=course_path,
@@ -419,6 +425,7 @@ class ImportView(ctk.CTkFrame):
                     0,
                     lambda n=n, t=total: self._update_bar2(n, t),
                 ),
+                synthesis_prompt=synthesis_prompt,
             )
 
             self.after(
