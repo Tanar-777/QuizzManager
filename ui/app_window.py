@@ -3,9 +3,14 @@ import customtkinter as ctk
 
 from core.config_manager import ConfigManager
 from core.file_manager import FileManager
+from core.llm_config import LLMConfigManager
 from core.models import Question
+from core.prompt_manager import PromptManager
 from core.quiz_engine import QuizEngine
 from core.quiz_validator import QuizValidator
+from core.llm_client import make_claude_fn, make_multi_turn_fn
+from ui.import_view import ImportView
+from ui.notes_view import NotesView
 from ui.quiz_view import QuizView
 from ui.sidebar import Sidebar
 
@@ -21,6 +26,8 @@ class AppWindow(ctk.CTk):
         self._engine = QuizEngine()
         self._cfg = ConfigManager()
         self._validator = QuizValidator()
+        self._llm_cfg = LLMConfigManager(self._cfg)
+        self._prompt_mgr = PromptManager()
 
         # Current quiz state
         self._current_course_path: Optional[str] = None
@@ -46,6 +53,7 @@ class AppWindow(ctk.CTk):
             on_quiz_selected=self._on_quiz_selected,
             on_settings_changed=self._on_settings_changed,
             file_manager=self._fm,
+            on_mode_changed=self._on_mode_changed,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsw")
 
@@ -54,6 +62,20 @@ class AppWindow(ctk.CTk):
             on_save=self._on_save,
         )
         self._quiz_view.grid(row=0, column=1, sticky="nsew")
+
+        self._import_view = ImportView(self)
+        self._import_view.grid(row=0, column=1, sticky="nsew")
+        self._import_view.grid_remove()
+
+        self._notes_view = NotesView(
+            self,
+            get_claude_fn=self._get_claude_fn,
+            get_all_md_paths=self._get_all_md_paths,
+            get_multi_turn_fn=self._get_multi_turn_fn,
+            get_system_prompt=self._get_notes_system_prompt,
+        )
+        self._notes_view.grid(row=0, column=1, sticky="nsew")
+        self._notes_view.grid_remove()
 
     # ── Config persistence ────────────────────────────────────────────────────
 
@@ -132,3 +154,50 @@ class AppWindow(ctk.CTk):
                 self._current_session,
                 results,
             )
+
+    # ── Mode switching ────────────────────────────────────────────────────────
+
+    def _on_mode_changed(self, mode: str) -> None:
+        self._import_view.grid_remove()
+        self._quiz_view.grid_remove()
+        self._notes_view.grid_remove()
+        if mode == "quizzes":
+            self._quiz_view.grid()
+        elif mode == "notes":
+            self._notes_view.grid()
+            if self._current_course_path:
+                self._notes_view.set_course(self._current_course_path)
+        else:
+            self._import_view.grid()
+            self._import_view.refresh_courses()
+
+    # ── LLM helpers ───────────────────────────────────────────────────────────
+
+    def _get_claude_fn(self):
+        cfg = self._llm_cfg.load()
+        api_key = self._llm_cfg.get_api_key(cfg.provider)
+        if not api_key:
+            return None
+        return make_claude_fn(cfg, api_key)
+
+    def _get_multi_turn_fn(self):
+        cfg = self._llm_cfg.load()
+        api_key = self._llm_cfg.get_api_key(cfg.provider)
+        if not api_key:
+            return None
+        return make_multi_turn_fn(cfg, api_key)
+
+    def _get_notes_system_prompt(self) -> str:
+        try:
+            return self._prompt_mgr.load("Assistant notes")
+        except Exception:
+            return ""
+
+    def _get_all_md_paths(self) -> list:
+        from pathlib import Path
+        if not self._current_course_path:
+            return []
+        cours_dir = Path(self._current_course_path) / "03_COURS"
+        if not cours_dir.exists():
+            return []
+        return sorted(cours_dir.glob("*.md"))
