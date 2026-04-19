@@ -63,7 +63,11 @@ class AppWindow(ctk.CTk):
         )
         self._quiz_view.grid(row=0, column=1, sticky="nsew")
 
-        self._import_view = ImportView(self)
+        self._import_view = ImportView(
+            self,
+            get_courses=self._sidebar.get_connected_paths,
+            get_claude_fn=self._get_claude_fn,
+        )
         self._import_view.grid(row=0, column=1, sticky="nsew")
         self._import_view.grid_remove()
 
