@@ -5,6 +5,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from core.file_manager import FileManager
+from core.llm_config import LLMConfigManager
 from ui.settings_panel import SettingsPanel
 from ui.theme import (
     BG_SIDEBAR, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DIM, TEXT_QUIZ_BTN,
@@ -22,6 +23,7 @@ class Sidebar(ctk.CTkFrame):
         on_settings_changed: Callable[[dict], None],
         file_manager: FileManager,
         on_mode_changed: Callable[[str], None] | None = None,
+        llm_config_manager: LLMConfigManager | None = None,
         **kwargs,
     ):
         super().__init__(parent, **kwargs)
@@ -29,6 +31,7 @@ class Sidebar(ctk.CTkFrame):
         self._on_settings_changed = on_settings_changed
         self._on_mode_changed = on_mode_changed or (lambda _: None)
         self._fm = file_manager
+        self._llm_mgr = llm_config_manager
         self._connected_paths: set[str] = set()
         self._build()
 
@@ -97,12 +100,23 @@ class Sidebar(ctk.CTkFrame):
         )
         self._btn_import.grid(row=0, column=2, padx=(1, 0), sticky="ew")
 
-        # ── Open course CTA ───────────────────────────────────────────────────
+        # ── Open course CTA + settings gear ──────────────────────────────────
+        open_row = ctk.CTkFrame(self, fg_color="transparent")
+        open_row.pack(fill="x", padx=10, pady=(4, 8))
+        open_row.columnconfigure(0, weight=1)
+
         ctk.CTkButton(
-            self, text="+ Ouvrir un dossier cours",
+            open_row, text="+ Ouvrir un dossier cours",
             command=self._open_course, font=FONT_SIDEBAR,
             fg_color=ACCENT, hover_color=ACCENT_HOVER,
-        ).pack(padx=10, pady=(4, 8), fill="x")
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        ctk.CTkButton(
+            open_row, text="⚙", width=32,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER,
+            font=FONT_SIDEBAR,
+            command=self._open_llm_settings,
+        ).grid(row=0, column=1)
 
         self._scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self._scroll.pack(fill="both", expand=True, padx=6, pady=4)
@@ -112,6 +126,14 @@ class Sidebar(ctk.CTkFrame):
             on_settings_changed=self._on_settings_changed,
         )
         self._settings_panel.pack(fill="x", side="bottom")
+
+    # ── LLM settings ──────────────────────────────────────────────────────────
+
+    def _open_llm_settings(self):
+        if self._llm_mgr is None:
+            return
+        from ui.llm_settings_modal import LLMSettingsModal
+        LLMSettingsModal(self, self._llm_mgr)
 
     # ── Course open dialog ────────────────────────────────────────────────────
 
@@ -137,12 +159,16 @@ class Sidebar(ctk.CTkFrame):
     def _render_course(self, course_path: str, config: dict, quizzes: list[dict]):
         course_name = config.get("course_name", Path(course_path).name)
 
+        header_row = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        header_row.pack(fill="x", padx=4, pady=(6, 0))
+        header_row.columnconfigure(0, weight=1)
+
         toggle_label = ctk.CTkLabel(
-            self._scroll, text=f"▾ 📁 {course_name}",
+            header_row, text=f"▾ 📁 {course_name}",
             text_color=TEXT_PRIMARY, font=FONT_SIDEBAR,
             cursor="hand2", anchor="w",
         )
-        toggle_label.pack(fill="x", padx=4, pady=(6, 0))
+        toggle_label.grid(row=0, column=0, sticky="ew")
 
         quiz_list_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
         quiz_list_frame.pack(fill="x", padx=(18, 0))
@@ -156,6 +182,23 @@ class Sidebar(ctk.CTkFrame):
                 toggle_label.configure(text=f"▾ 📁 {course_name}")
 
         toggle_label.bind("<Button-1>", toggle)
+
+        def refresh():
+            new_quizzes = self._fm.scan_quizzes(course_path)
+            self._fill_quiz_list(quiz_list_frame, course_path, new_quizzes)
+
+        ctk.CTkButton(
+            header_row, text="↺", width=22, height=22,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER,
+            text_color=TEXT_DIM, font=FONT_TINY,
+            command=refresh,
+        ).grid(row=0, column=1, padx=(2, 0))
+
+        self._fill_quiz_list(quiz_list_frame, course_path, quizzes)
+
+    def _fill_quiz_list(self, quiz_list_frame: ctk.CTkFrame, course_path: str, quizzes: list[dict]):
+        for w in quiz_list_frame.winfo_children():
+            w.destroy()
 
         if not quizzes:
             ctk.CTkLabel(

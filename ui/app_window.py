@@ -54,6 +54,7 @@ class AppWindow(ctk.CTk):
             on_settings_changed=self._on_settings_changed,
             file_manager=self._fm,
             on_mode_changed=self._on_mode_changed,
+            llm_config_manager=self._llm_cfg,
         )
         self._sidebar.grid(row=0, column=0, sticky="nsw")
 
@@ -163,6 +164,7 @@ class AppWindow(ctk.CTk):
     # ── Mode switching ────────────────────────────────────────────────────────
 
     def _on_mode_changed(self, mode: str) -> None:
+        self._notes_view._unbind_keys()
         self._import_view.grid_remove()
         self._quiz_view.grid_remove()
         self._notes_view.grid_remove()
@@ -172,6 +174,8 @@ class AppWindow(ctk.CTk):
             self._notes_view.grid()
             if self._current_course_path:
                 self._notes_view.set_course(self._current_course_path)
+            else:
+                self._notes_view._bind_keys()
         else:
             self._import_view.grid()
             self._import_view.refresh_courses()

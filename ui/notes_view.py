@@ -119,7 +119,12 @@ class NotesView(ctk.CTkFrame):
             on_close=self._close_search,
         )
 
-        # Keyboard bindings
+    def set_course(self, course_path: str | None) -> None:
+        self._course_path = Path(course_path) if course_path else None
+        self._bind_keys()
+        self._refresh_file_list()
+
+    def _bind_keys(self) -> None:
         self.bind_all("<Control-f>", lambda _e: self._open_search())
         self.bind_all("<Control-F>", lambda _e: self._open_search())
         self.bind_all("<Control-s>", lambda _e: self._save_active_widget())
@@ -128,9 +133,10 @@ class NotesView(ctk.CTkFrame):
         self.bind_all("<Down>", lambda _e: self._navigate_slide(1))
         self.bind_all("<Alt-Left>", lambda _e: self._nav_back())
 
-    def set_course(self, course_path: str | None) -> None:
-        self._course_path = Path(course_path) if course_path else None
-        self._refresh_file_list()
+    def _unbind_keys(self) -> None:
+        for seq in ("<Control-f>", "<Control-F>", "<Control-s>",
+                    "<Control-S>", "<Up>", "<Down>", "<Alt-Left>"):
+            self.unbind_all(seq)
 
     def _refresh_file_list(self) -> None:
         if not self._course_path:

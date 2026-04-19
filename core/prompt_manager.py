@@ -15,6 +15,16 @@ _DEFAULT_BASE = Path(__file__).parent.parent / "prompts"
 class PromptManager:
     def __init__(self, base_dir: Path | None = None) -> None:
         self._base = Path(base_dir) if base_dir else _DEFAULT_BASE
+        self._ensure_active_prompts()
+
+    def _ensure_active_prompts(self) -> None:
+        import shutil
+        for filename in PROMPT_REGISTRY.values():
+            active = self._base / filename
+            default = self._base / "defaults" / filename
+            if not active.exists() and default.exists():
+                active.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(default, active)
 
     def list_prompts(self) -> list[str]:
         return list(PROMPT_REGISTRY.keys())
