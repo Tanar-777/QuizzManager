@@ -287,4 +287,196 @@ class NotesView(ctk.CTkFrame):
         self._search_bar.place_forget()
 
     def _open_chat_modal(self, section: SlideBlock) -> None:
-        pass  # sera complété en Task 9
+        multi_turn_fn = self._get_multi_turn_fn()
+        modal = ctk.CTkToplevel(self)
+        modal.title(f"Slide {section.number} — {section.title}")
+        modal.geometry("520x620")
+        modal.resizable(True, True)
+        modal.configure(fg_color=BG_APP)
+        modal.grab_set()
+
+        history: list[dict[str, str]] = []
+        last_ai_message: list[str] = [""]
+
+        ctk.CTkLabel(
+            modal,
+            text=f"Slide {section.number} — {section.title}",
+            text_color=TEXT_EXPLAIN, font=FONT_TITLE, anchor="w",
+        ).pack(fill="x", padx=12, pady=(10, 4))
+
+        ctk.CTkFrame(modal, height=1, fg_color="#2a3347").pack(fill="x")
+
+        preview = ctk.CTkTextbox(
+            modal, height=80, font=FONT_SMALL,
+            fg_color=BG_CARD, text_color=TEXT_DIM,
+            state="normal", wrap="word",
+        )
+        preview.insert("1.0", section.raw_markdown)
+        preview.configure(state="disabled")
+        preview.pack(fill="x", padx=10, pady=6)
+
+        ctk.CTkFrame(modal, height=1, fg_color="#2a3347").pack(fill="x")
+
+        chat_frame = ctk.CTkScrollableFrame(modal, fg_color="transparent")
+        chat_frame.pack(fill="both", expand=True, padx=8, pady=4)
+
+        input_row = ctk.CTkFrame(modal, fg_color="transparent")
+        input_row.pack(fill="x", padx=10, pady=(2, 4))
+        input_row.columnconfigure(0, weight=1)
+
+        entry = ctk.CTkEntry(
+            input_row, placeholder_text="Saisir un message...",
+            font=FONT_SMALL, fg_color="#111827", border_color="#2a3347",
+        )
+        entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        send_btn = ctk.CTkButton(
+            input_row, text="Envoyer", width=80,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, font=FONT_SMALL,
+        )
+        send_btn.grid(row=0, column=1)
+
+        save_btn = ctk.CTkButton(
+            modal, text="Enregistrer comme note",
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, font=FONT_BUTTON,
+        )
+        save_btn.pack(fill="x", padx=10, pady=(0, 10))
+
+        def add_bubble(role: str, text: str) -> None:
+            is_ai = role == "assistant"
+            bubble = ctk.CTkLabel(
+                chat_frame,
+                text=text,
+                text_color=TEXT_PRIMARY if is_ai else TEXT_SECONDARY,
+                fg_color=BG_CARD if is_ai else ACCENT,
+                font=FONT_SMALL,
+                anchor="w",
+                justify="left",
+                wraplength=380,
+                corner_radius=6,
+            )
+            bubble.pack(
+                fill="x" if is_ai else None,
+                anchor="w" if is_ai else "e",
+                padx=8, pady=3,
+            )
+            chat_frame._parent_canvas.yview_moveto(1.0)
+
+        def send(_event=None) -> None:
+            text = entry.get().strip()
+            if not text:
+                return
+            entry.delete(0, "end")
+            send_btn.configure(state="disabled")
+
+            add_bubble("user", text)
+            history.append({"role": "user", "content": text})
+
+            loading = ctk.CTkLabel(
+                chat_frame, text="...",
+                text_color=TEXT_DIM, font=FONT_SMALL, anchor="w",
+            )
+            loading.pack(fill="x", padx=8, pady=2)
+            chat_frame._parent_canvas.yview_moveto(1.0)
+
+            if multi_turn_fn is None:
+                loading.destroy()
+                add_bubble("assistant", "Aucune clé API configurée. Ouvrez les paramètres pour configurer le LLM.")
+                send_btn.configure(state="normal")
+                return
+
+            def run():
+                try:
+                    reply = multi_turn_fn(history)
+                except Exception as exc:
+                    reply = f"Erreur : {exc}"
+                modal.after(0, lambda: _on_reply(reply, loading))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def _on_reply(reply: str, loading_lbl: ctk.CTkLabel) -> None:
+            loading_lbl.destroy()
+            history.append({"role": "assistant", "content": reply})
+            last_ai_message[0] = reply
+            add_bubble("assistant", reply)
+            send_btn.configure(state="normal")
+
+        def save_as_note() -> None:
+            note_text = last_ai_message[0]
+            if not note_text or not self._current_file:
+                return
+            self._append_note_to_file(self._current_file, section.number, note_text)
+            modal.destroy()
+            self._load_file(self._current_file)
+
+        send_btn.configure(command=send)
+        entry.bind("<Return>", send)
+        save_btn.configure(command=save_as_note)
+
+        def init_chat() -> None:
+            system_prompt = self._get_system_prompt() or (
+                "Tu es un assistant pédagogique. Aide l'utilisateur à comprendre, "
+                "approfondir et reformuler les contenus de cours. "
+                "Réponds en français, de façon claire et concise."
+            )
+            md_paths = self._get_all_md_paths()
+            context_parts = []
+            for p in md_paths:
+                try:
+                    context_parts.append(f"--- {p.name} ---\n{p.read_text(encoding='utf-8')}")
+                except Exception:
+                    pass
+            context = "\n\n".join(context_parts)
+
+            first_message = (
+                f"{system_prompt}\n\n"
+                f"--- CONTEXTE DU COURS ---\n{context}\n\n"
+                f"--- SLIDE ACTIVE ---\n"
+                f"Slide {section.number} — {section.title}\n"
+                f"{section.raw_markdown}\n\n"
+                "Commence par faire une synthèse concise (3-5 phrases) de cette slide."
+            )
+            history.append({"role": "user", "content": first_message})
+
+            if multi_turn_fn is None:
+                add_bubble("assistant", "Aucune clé API configurée. Ouvrez les paramètres pour configurer le LLM.")
+                return
+
+            loading = ctk.CTkLabel(
+                chat_frame, text="...",
+                text_color=TEXT_DIM, font=FONT_SMALL, anchor="w",
+            )
+            loading.pack(fill="x", padx=8, pady=2)
+
+            def run():
+                try:
+                    reply = multi_turn_fn(history)
+                except Exception as exc:
+                    reply = f"Erreur : {exc}"
+                modal.after(0, lambda: _on_reply(reply, loading))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        modal.after(100, init_chat)
+
+    def _append_note_to_file(self, path: Path, slide_number: int, note_text: str) -> None:
+        content = path.read_text(encoding="utf-8")
+        lines = content.splitlines()
+        slide_header_prefix = f"## Slide {slide_number} —"
+
+        insert_idx = len(lines)
+        in_slide = False
+        for i, line in enumerate(lines):
+            if line.startswith(slide_header_prefix):
+                in_slide = True
+            elif in_slide and line.startswith("## Slide "):
+                insert_idx = i
+                break
+
+        today = date.today().strftime("%Y-%m-%d")
+        note_lines = ["", f"> **[Note - {today}]:** {note_text.splitlines()[0]}"]
+        for extra_line in note_text.splitlines()[1:]:
+            note_lines.append(f"> {extra_line}")
+
+        lines[insert_idx:insert_idx] = note_lines
+        path.write_text("\n".join(lines), encoding="utf-8")
