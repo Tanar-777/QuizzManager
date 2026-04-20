@@ -77,7 +77,7 @@ class VirtualScroll(ctk.CTkFrame):
         self._canvas.configure(scrollregion=(0, 0, w, total_h + 20))
 
     def _update_viewport(self) -> None:
-        if not self._slides:
+        if not self._slides or not self._positions:
             return
         y1, y2 = self._canvas.yview()
         total = self._positions[-1] if len(self._positions) > 1 else 1
@@ -118,6 +118,13 @@ class VirtualScroll(ctk.CTkFrame):
         )
         slide_w.pack(fill="x")
 
+        def _on_exit(new_raw: str, i: int = idx) -> None:
+            self._content[i] = new_raw
+            if new_raw != self._on_disk.get(i, ""):
+                self._dirty.add(i)
+                self._schedule_autosave()
+        slide_w._on_exit_edit = _on_exit
+
         note_btn = ctk.CTkButton(
             container, text="+ note", width=70, height=22,
             font=FONT_TINY,
@@ -134,13 +141,15 @@ class VirtualScroll(ctk.CTkFrame):
         win_id = self._canvas.create_window(4, y_pos, anchor="nw", window=container, width=canvas_w)
         self._widgets[idx] = (container, win_id)
 
-        container.update_idletasks()
-        actual_h = container.winfo_reqheight()
-        if actual_h > 10 and actual_h != self._heights.get(idx, 0):
-            self._heights[idx] = actual_h
-            self._recalculate_positions()
-            self._update_scrollregion()
-            self._reposition_all()
+        def _on_first_configure(event, i=idx):
+            container.unbind("<Configure>")
+            actual_h = event.height
+            if actual_h > 10 and actual_h != self._heights.get(i, 0):
+                self._heights[i] = actual_h
+                self._recalculate_positions()
+                self._update_scrollregion()
+                self._reposition_all()
+        container.bind("<Configure>", _on_first_configure)
 
     def _resize_all_windows(self) -> None:
         canvas_w = max(self._canvas.winfo_width() - 8, 10)
@@ -156,16 +165,6 @@ class VirtualScroll(ctk.CTkFrame):
         if idx not in self._widgets:
             return
         container, win_id = self._widgets[idx]
-
-        from ui.note_widgets import SlideWidget
-        for child in container.winfo_children():
-            if isinstance(child, SlideWidget) and child._edit_box is not None:
-                new_raw = child._edit_box.get("1.0", "end-1c")
-                self._content[idx] = new_raw
-                if new_raw != self._on_disk.get(idx, ""):
-                    self._dirty.add(idx)
-                    self._schedule_autosave()
-                break
 
         if self._active_idx == idx:
             self._active_idx = None
@@ -218,7 +217,7 @@ class VirtualScroll(ctk.CTkFrame):
             new_raw = self._content[idx]
             old_raw = self._on_disk.get(idx, "")
             if new_raw != old_raw:
-                self._save_fn(new_raw, old_raw)
+                self._save_fn(idx, new_raw, old_raw)
                 self._on_disk[idx] = new_raw
         self._dirty.clear()
 
@@ -237,7 +236,7 @@ class VirtualScroll(ctk.CTkFrame):
         self,
         slides: list,
         on_chat: Callable,
-        save_fn: Callable[[str, str], None],
+        save_fn: Callable[[int, str, str], None],
     ) -> None:
         self.flush_dirty()
         self.clear()
@@ -275,7 +274,7 @@ class VirtualScroll(ctk.CTkFrame):
             new_raw = self._content[idx]
             old_raw = self._on_disk.get(idx, "")
             if new_raw != old_raw:
-                self._save_fn(new_raw, old_raw)
+                self._save_fn(idx, new_raw, old_raw)
                 self._on_disk[idx] = new_raw
         self._dirty.clear()
 
