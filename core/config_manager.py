@@ -9,6 +9,7 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     "correction_mode": "final",       # "final" | "direct"
     "difficulties": ["easy", "medium", "hard", "mixed"],
     "question_types": ["mcq"],
+    "theme": "blue_night",
 }
 
 _DEFAULT_CONFIG: dict[str, Any] = {
