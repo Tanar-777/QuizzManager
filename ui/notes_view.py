@@ -128,19 +128,29 @@ class NotesView(ctk.CTkFrame):
         self._bind_keys()
         self._refresh_file_list()
 
+    def open_file(self, path: str | Path) -> None:
+        p = Path(path)
+        self._course_path = p.parent.parent  # {course}/03_COURS/file.md → {course}
+        self._bind_keys()
+        self._refresh_file_list()
+        self._file_var.set(p.name)
+        self._load_file_async(p)
+
     def _bind_keys(self) -> None:
-        self.bind_all("<Control-f>", lambda _e: self._open_search())
-        self.bind_all("<Control-F>", lambda _e: self._open_search())
-        self.bind_all("<Control-s>", lambda _e: self._vs.flush_dirty())
-        self.bind_all("<Control-S>", lambda _e: self._vs.flush_dirty())
-        self.bind_all("<Up>", lambda _e: self._navigate_slide(-1))
-        self.bind_all("<Down>", lambda _e: self._navigate_slide(1))
-        self.bind_all("<Alt-Left>", lambda _e: self._nav_back())
+        root = self.winfo_toplevel()
+        root.bind("<Control-f>", lambda _e: self._open_search())
+        root.bind("<Control-F>", lambda _e: self._open_search())
+        root.bind("<Control-s>", lambda _e: self._vs.flush_dirty())
+        root.bind("<Control-S>", lambda _e: self._vs.flush_dirty())
+        root.bind("<Up>",        lambda _e: self._navigate_slide(-1))
+        root.bind("<Down>",      lambda _e: self._navigate_slide(1))
+        root.bind("<Alt-Left>",  lambda _e: self._nav_back())
 
     def _unbind_keys(self) -> None:
+        root = self.winfo_toplevel()
         for seq in ("<Control-f>", "<Control-F>", "<Control-s>",
                     "<Control-S>", "<Up>", "<Down>", "<Alt-Left>"):
-            self.unbind_all(seq)
+            root.unbind(seq)
 
     def _refresh_file_list(self) -> None:
         if not self._course_path:
@@ -226,6 +236,8 @@ class NotesView(ctk.CTkFrame):
             self._update_breadcrumb(idx)
 
     def _navigate_slide(self, direction: int) -> None:
+        if not self.winfo_ismapped():
+            return
         if not self._slide_blocks:
             return
         new_idx = max(0, min(len(self._slide_blocks) - 1,
@@ -234,6 +246,8 @@ class NotesView(ctk.CTkFrame):
         self._scroll_to_widget_idx(new_idx)
 
     def _nav_back(self) -> None:
+        if not self.winfo_ismapped():
+            return
         if len(self._nav_history) > 1:
             self._nav_history.pop()
             self._scroll_to_widget_idx(self._nav_history[-1])
@@ -255,6 +269,8 @@ class NotesView(ctk.CTkFrame):
         self._current_file.write_text(updated, encoding="utf-8")
 
     def _open_search(self) -> None:
+        if not self.winfo_ismapped():
+            return
         if not self._search_open:
             self._search_open = True
             self._search_bar.place(relx=0, rely=0, relwidth=1)

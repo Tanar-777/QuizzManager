@@ -22,12 +22,14 @@ class Sidebar(ctk.CTkFrame):
         on_quiz_selected: Callable[[str, str], None],
         on_settings_changed: Callable[[dict], None],
         file_manager: FileManager,
+        on_note_selected: Callable[[str, str], None] | None = None,
         on_mode_changed: Callable[[str], None] | None = None,
         llm_config_manager: LLMConfigManager | None = None,
         **kwargs,
     ):
         super().__init__(parent, **kwargs)
         self._on_quiz_selected = on_quiz_selected
+        self._on_note_selected = on_note_selected or (lambda _cp, _np: None)
         self._on_settings_changed = on_settings_changed
         self._on_mode_changed = on_mode_changed or (lambda _: None)
         self._fm = file_manager
@@ -48,20 +50,20 @@ class Sidebar(ctk.CTkFrame):
             return False
         config = self._fm.load_config(norm)  # fast JSON read — keep synchronous
         self._connected_paths.add(norm)
-        self._render_course(norm, config, quizzes=[])  # render immediately with empty list
-        self._scan_async(norm)  # start background scan
+        self._render_course(norm, config)
+        self._scan_async(norm)
         return True
 
     def _scan_async(self, norm: str) -> None:
-        """Scan quizzes in a background thread and update the UI when done."""
         import threading
 
         def run():
+            notes = self._fm.scan_notes(norm)
             quizzes = self._fm.scan_quizzes(norm)
             self._scan_cache[norm] = quizzes
             if norm in self._quiz_frames:
                 frame = self._quiz_frames[norm]
-                frame.after(0, lambda: self._fill_quiz_list(frame, norm, quizzes))
+                frame.after(0, lambda: self._fill_course_content(frame, norm, notes, quizzes))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -80,30 +82,10 @@ class Sidebar(ctk.CTkFrame):
         self.configure(fg_color=BG_SIDEBAR, width=240)
         self.pack_propagate(False)
 
-        # ── Mode nav buttons (Quizzes / Notes / Import) ───────────────────────
+        # ── Nav : Import only ─────────────────────────────────────────────────
         nav = ctk.CTkFrame(self, fg_color="transparent")
         nav.pack(fill="x", padx=10, pady=(10, 4))
-        nav.columnconfigure((0, 1, 2), weight=1)
-
-        self._btn_quizzes = ctk.CTkButton(
-            nav, text="Quizzes",
-            font=FONT_SIDEBAR,
-            fg_color=ACCENT, hover_color=ACCENT_HOVER,
-            text_color=TEXT_PRIMARY,
-            border_width=0,
-            command=lambda: self._switch_mode("quizzes"),
-        )
-        self._btn_quizzes.grid(row=0, column=0, padx=(0, 1), sticky="ew")
-
-        self._btn_notes = ctk.CTkButton(
-            nav, text="Notes",
-            font=FONT_SIDEBAR,
-            fg_color="transparent", hover_color=SIDEBAR_HOVER,
-            text_color=TEXT_SECONDARY,
-            border_width=1, border_color="#2a3347",
-            command=lambda: self._switch_mode("notes"),
-        )
-        self._btn_notes.grid(row=0, column=1, padx=1, sticky="ew")
+        nav.columnconfigure(0, weight=1)
 
         self._btn_import = ctk.CTkButton(
             nav, text="Import",
@@ -111,9 +93,9 @@ class Sidebar(ctk.CTkFrame):
             fg_color="transparent", hover_color=SIDEBAR_HOVER,
             text_color=TEXT_SECONDARY,
             border_width=1, border_color="#2a3347",
-            command=lambda: self._switch_mode("import"),
+            command=lambda: self._on_mode_changed("import"),
         )
-        self._btn_import.grid(row=0, column=2, padx=(1, 0), sticky="ew")
+        self._btn_import.grid(row=0, column=0, sticky="ew")
 
         # ── Open course CTA + settings gear ──────────────────────────────────
         open_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -166,12 +148,12 @@ class Sidebar(ctk.CTkFrame):
             return
         self._connected_paths.add(norm)
         config = self._fm.load_config(norm)
-        self._render_course(norm, config, quizzes=[])
+        self._render_course(norm, config)
         self._scan_async(norm)
 
     # ── Course tree rendering ─────────────────────────────────────────────────
 
-    def _render_course(self, course_path: str, config: dict, quizzes: list[dict]):
+    def _render_course(self, course_path: str, config: dict):
         course_name = config.get("course_name", Path(course_path).name)
 
         header_row = ctk.CTkFrame(self._scroll, fg_color="transparent")
@@ -185,22 +167,21 @@ class Sidebar(ctk.CTkFrame):
         )
         toggle_label.grid(row=0, column=0, sticky="ew")
 
-        quiz_list_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
-        quiz_list_frame.pack(fill="x", padx=(18, 0))
-        self._quiz_frames[course_path] = quiz_list_frame
+        content_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
+        content_frame.pack(fill="x", padx=(18, 0))
+        self._quiz_frames[course_path] = content_frame
 
         def toggle(_event=None):
-            if quiz_list_frame.winfo_ismapped():
-                quiz_list_frame.pack_forget()
+            if content_frame.winfo_ismapped():
+                content_frame.pack_forget()
                 toggle_label.configure(text=f"▸ 📁 {course_name}")
             else:
-                quiz_list_frame.pack(fill="x", padx=(18, 0))
+                content_frame.pack(fill="x", padx=(18, 0))
                 toggle_label.configure(text=f"▾ 📁 {course_name}")
 
         toggle_label.bind("<Button-1>", toggle)
 
         def refresh():
-            # Invalidate cache and re-scan asynchronously
             self._scan_cache.pop(course_path, None)
             self._scan_async(course_path)
 
@@ -211,55 +192,58 @@ class Sidebar(ctk.CTkFrame):
             command=refresh,
         ).grid(row=0, column=1, padx=(2, 0))
 
-        if not quizzes:
-            ctk.CTkLabel(
-                quiz_list_frame, text="Chargement...",
-                text_color=TEXT_DIM, font=FONT_SMALL,
-            ).pack(anchor="w", padx=4, pady=4)
-        else:
-            self._fill_quiz_list(quiz_list_frame, course_path, quizzes)
+        ctk.CTkLabel(
+            content_frame, text="Chargement...",
+            text_color=TEXT_DIM, font=FONT_SMALL,
+        ).pack(anchor="w", padx=4, pady=4)
 
-    def _fill_quiz_list(self, quiz_list_frame: ctk.CTkFrame, course_path: str, quizzes: list[dict]):
-        for w in quiz_list_frame.winfo_children():
+    def _fill_course_content(self, frame: ctk.CTkFrame, course_path: str,
+                              notes: list[dict], quizzes: list[dict]):
+        for w in frame.winfo_children():
             w.destroy()
 
-        if not quizzes:
-            ctk.CTkLabel(
-                quiz_list_frame, text="Aucun quiz trouvé",
-                text_color=TEXT_DIM, font=FONT_SMALL,
-            ).pack(anchor="w", padx=4, pady=4)
-            return
-
+        # ── Notes section ─────────────────────────────────────────────────────
         ctk.CTkLabel(
-            quiz_list_frame, text="Templates",
+            frame, text="📝 Notes de cours",
             text_color=TEXT_DIM, font=FONT_TINY,
         ).pack(anchor="w", pady=(4, 2))
 
-        for quiz in quizzes:
-            diff = quiz["meta"].get("difficulty", "")
-            icon = DIFF_ICONS.get(diff, "⚪")
-            ctk.CTkButton(
-                quiz_list_frame,
-                text=f"{icon} {quiz['name']}",
-                anchor="w",
-                fg_color="transparent", hover_color=SIDEBAR_HOVER,
-                text_color=TEXT_QUIZ_BTN, font=FONT_SMALL,
-                command=lambda cp=course_path, qp=quiz["path"]: self._on_quiz_selected(cp, qp),
-            ).pack(fill="x", pady=1)
+        if notes:
+            for note in notes:
+                ctk.CTkButton(
+                    frame,
+                    text=note["name"],
+                    anchor="w",
+                    fg_color="transparent", hover_color=SIDEBAR_HOVER,
+                    text_color=TEXT_QUIZ_BTN, font=FONT_SMALL,
+                    command=lambda cp=course_path, np=note["path"]: self._on_note_selected(cp, np),
+                ).pack(fill="x", pady=1)
+        else:
+            ctk.CTkLabel(
+                frame, text="Aucune note trouvée",
+                text_color=TEXT_DIM, font=FONT_SMALL,
+            ).pack(anchor="w", padx=4, pady=2)
 
-    # ── Mode switching ────────────────────────────────────────────────────────
+        # ── Templates section ─────────────────────────────────────────────────
+        ctk.CTkLabel(
+            frame, text="📋 Templates",
+            text_color=TEXT_DIM, font=FONT_TINY,
+        ).pack(anchor="w", pady=(8, 2))
 
-    def _switch_mode(self, mode: str) -> None:
-        self._apply_mode_style(mode)
-        self._on_mode_changed(mode)
-
-    def set_mode(self, mode: str) -> None:
-        self._apply_mode_style(mode)
-
-    def _apply_mode_style(self, mode: str) -> None:
-        active   = {"fg_color": ACCENT,        "text_color": TEXT_PRIMARY,   "border_width": 0}
-        inactive = {"fg_color": "transparent", "text_color": TEXT_SECONDARY, "border_width": 1,
-                    "border_color": "#2a3347"}
-        self._btn_quizzes.configure(**(active if mode == "quizzes" else inactive))
-        self._btn_notes.configure(**(active if mode == "notes" else inactive))
-        self._btn_import.configure(**(active if mode == "import" else inactive))
+        if quizzes:
+            for quiz in quizzes:
+                diff = quiz["meta"].get("difficulty", "")
+                icon = DIFF_ICONS.get(diff, "⚪")
+                ctk.CTkButton(
+                    frame,
+                    text=f"{icon} {quiz['name']}",
+                    anchor="w",
+                    fg_color="transparent", hover_color=SIDEBAR_HOVER,
+                    text_color=TEXT_QUIZ_BTN, font=FONT_SMALL,
+                    command=lambda cp=course_path, qp=quiz["path"]: self._on_quiz_selected(cp, qp),
+                ).pack(fill="x", pady=1)
+        else:
+            ctk.CTkLabel(
+                frame, text="Aucun quiz trouvé",
+                text_color=TEXT_DIM, font=FONT_SMALL,
+            ).pack(anchor="w", padx=4, pady=2)

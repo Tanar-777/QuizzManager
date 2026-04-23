@@ -13,6 +13,15 @@ class FileManager:
     def load_config(self, path: str) -> dict[str, Any]:
         return json.loads((Path(path) / ".course-config.json").read_text(encoding="utf-8"))
 
+    def scan_notes(self, course_path: str) -> list[dict]:
+        cours_dir = Path(course_path) / "03_COURS"
+        if not cours_dir.exists():
+            return []
+        return [
+            {"path": str(f), "name": f.name}
+            for f in sorted(cours_dir.glob("*.md"))
+        ]
+
     def scan_quizzes(self, course_path: str) -> list[dict]:
         templates_dir = Path(course_path) / "04_EXERCICES" / "templates"
         if not templates_dir.exists():
