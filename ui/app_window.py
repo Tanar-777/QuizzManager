@@ -12,6 +12,7 @@ from core.llm_client import make_claude_fn, make_multi_turn_fn
 from ui.import_view import ImportView
 from ui.notes_view import NotesView
 from ui.quiz_view import QuizView
+from ui import theme
 from ui.sidebar import Sidebar
 
 
@@ -28,6 +29,9 @@ class AppWindow(ctk.CTk):
         self._validator = QuizValidator()
         self._llm_cfg = LLMConfigManager(self._cfg)
         self._prompt_mgr = PromptManager()
+
+        _startup_cfg = self._cfg.load()
+        theme.apply_theme(_startup_cfg["settings"].get("theme", "blue_night"))
 
         # Current quiz state
         self._current_course_path: Optional[str] = None
@@ -51,6 +55,7 @@ class AppWindow(ctk.CTk):
         self._sidebar = Sidebar(
             self,
             on_quiz_selected=self._on_quiz_selected,
+            on_note_selected=self._on_note_selected,
             on_settings_changed=self._on_settings_changed,
             file_manager=self._fm,
             on_mode_changed=self._on_mode_changed,
@@ -83,6 +88,9 @@ class AppWindow(ctk.CTk):
         self._notes_view.grid(row=0, column=1, sticky="nsew")
         self._notes_view.grid_remove()
 
+        # Default view on startup
+        self._quiz_view.grid()
+
     # ── Config persistence ────────────────────────────────────────────────────
 
     def _restore_config(self):
@@ -94,15 +102,28 @@ class AppWindow(ctk.CTk):
             self._sidebar.add_course(path)
 
     def _on_close(self):
+        existing = self._cfg.load()
+        settings = self._sidebar.get_settings()
+        settings["theme"] = existing["settings"].get("theme", "blue_night")
         self._cfg.save({
             "courses": self._sidebar.get_connected_paths(),
-            "settings": self._sidebar.get_settings(),
+            "settings": settings,
         })
         self.destroy()
 
     # ── Quiz loading ──────────────────────────────────────────────────────────
 
+    def _on_note_selected(self, course_path: str, note_path: str) -> None:
+        self._current_course_path = course_path
+        self._import_view.grid_remove()
+        self._quiz_view.grid_remove()
+        self._notes_view.grid()
+        self._notes_view.open_file(note_path)
+
     def _on_quiz_selected(self, course_path: str, quiz_path: str):
+        self._import_view.grid_remove()
+        self._notes_view.grid_remove()
+        self._quiz_view.grid()
         self._current_course_path = course_path
         self._current_quiz_path = quiz_path
         meta, questions = self._fm.load_quiz(quiz_path)
@@ -164,21 +185,14 @@ class AppWindow(ctk.CTk):
     # ── Mode switching ────────────────────────────────────────────────────────
 
     def _on_mode_changed(self, mode: str) -> None:
-        self._notes_view._unbind_keys()
         self._import_view.grid_remove()
         self._quiz_view.grid_remove()
         self._notes_view.grid_remove()
-        if mode == "quizzes":
-            self._quiz_view.grid()
-        elif mode == "notes":
-            self._notes_view.grid()
-            if self._current_course_path:
-                self._notes_view.set_course(self._current_course_path)
-            else:
-                self._notes_view._bind_keys()
-        else:
+        if mode == "import":
             self._import_view.grid()
             self._import_view.refresh_courses()
+        else:
+            self._quiz_view.grid()
 
     # ── LLM helpers ───────────────────────────────────────────────────────────
 
