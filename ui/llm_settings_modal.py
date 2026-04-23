@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import customtkinter as ctk
 
+from core.config_manager import ConfigManager
 from core.connection_tester import CHECK_NAMES, CheckResult, ConnectionTester
 from ui.theme import (
     ACCENT, ACCENT_HOVER, BG_SIDEBAR, SIDEBAR_HOVER,
@@ -41,6 +42,7 @@ class LLMSettingsModal(ctk.CTkToplevel):
         from core.prompt_manager import PromptManager
         self._prompt_mgr = PromptManager()
         self._current_prompt_name: str = ""
+        self._app_cfg = ConfigManager()
 
         self._build()
         self._load()
@@ -63,6 +65,9 @@ class LLMSettingsModal(ctk.CTkToplevel):
 
         prompt_tab = tabs.add("Prompts")
         self._build_prompts_tab(prompt_tab)
+
+        apparence_tab = tabs.add("Apparence")
+        self._build_apparence_tab(apparence_tab)
 
     def _build_config_tab(self, parent):
         inner = ctk.CTkFrame(parent, fg_color="transparent")
@@ -247,6 +252,136 @@ class LLMSettingsModal(ctk.CTkToplevel):
         ).grid(row=0, column=1, sticky="ew")
 
         self._on_prompt_selected(self._current_prompt_name)
+
+    def _build_apparence_tab(self, parent):
+        from ui.theme import THEMES
+        inner = ctk.CTkFrame(parent, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=8, pady=8)
+
+        self._section(inner, "Thème de l'interface")
+
+        current_theme = self._app_cfg.load()["settings"].get("theme", "blue_night")
+
+        _THEME_LABELS = {
+            "blue_night":      ("Bleu Nuit", "Actuel"),
+            "violet_deep":     ("Violet Profond", ""),
+            "emerald_dark":    ("Émeraude Sombre", ""),
+            "copper_charcoal": ("Charbon Cuivré", ""),
+        }
+        _THEME_SWATCHES = {
+            "blue_night":      ("#111827", "#1e2a3a", "#2563eb", "#e8eef8"),
+            "violet_deep":     ("#0d0d1a", "#1e1a35", "#7c3aed", "#ede9f8"),
+            "emerald_dark":    ("#0a1612", "#0f2318", "#059669", "#e8f5ee"),
+            "copper_charcoal": ("#141210", "#271f18", "#c2622a", "#f5ede4"),
+        }
+
+        grid = ctk.CTkFrame(inner, fg_color="transparent")
+        grid.pack(fill="x", pady=(6, 0))
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+
+        self._swatch_frames: dict[str, ctk.CTkFrame] = {}
+        self._active_theme = current_theme
+
+        theme_ids = list(_THEME_LABELS.keys())
+        for i, theme_id in enumerate(theme_ids):
+            row, col = divmod(i, 2)
+            label, sublabel = _THEME_LABELS[theme_id]
+            colors = _THEME_SWATCHES[theme_id]
+            is_active = (theme_id == current_theme)
+
+            card = ctk.CTkFrame(
+                grid,
+                fg_color=colors[0],
+                border_color=THEMES[theme_id]["ACCENT"] if is_active else "#2a3347",
+                border_width=2,
+                corner_radius=8,
+            )
+            card.grid(row=row, column=col, padx=4, pady=4, sticky="nsew")
+            self._swatch_frames[theme_id] = card
+
+            dots_row = ctk.CTkFrame(card, fg_color="transparent")
+            dots_row.pack(padx=10, pady=(10, 4), anchor="w")
+            for color in colors:
+                dot = ctk.CTkFrame(
+                    dots_row, width=16, height=16,
+                    fg_color=color, corner_radius=3,
+                    border_width=1 if color == colors[0] else 0,
+                    border_color="#444",
+                )
+                dot.pack(side="left", padx=2)
+                dot.pack_propagate(False)
+
+            ctk.CTkLabel(
+                card, text=label, text_color=colors[3],
+                font=("Segoe UI", 11, "bold"), anchor="w",
+            ).pack(padx=10, fill="x")
+
+            ctk.CTkLabel(
+                card, text=sublabel if sublabel else " ",
+                text_color=THEMES[theme_id]["TEXT_DIM"],
+                font=("Segoe UI", 9), anchor="w",
+            ).pack(padx=10, pady=(0, 8), fill="x")
+
+            check = ctk.CTkLabel(
+                card, text="✓",
+                text_color=THEMES[theme_id]["ACCENT"],
+                font=("Segoe UI", 13, "bold"),
+                fg_color="transparent",
+            )
+            check.place(relx=1.0, rely=0.0, anchor="ne", x=-6, y=4)
+            if not is_active:
+                check.place_forget()
+            self._swatch_frames[theme_id + "_check"] = check
+
+            self._bind_swatch_click(card, theme_id)
+
+        self._restart_notice = ctk.CTkFrame(
+            inner,
+            fg_color="#1e1408",
+            border_color="#c2622a",
+            border_width=1,
+            corner_radius=6,
+        )
+        notice_inner = ctk.CTkFrame(self._restart_notice, fg_color="transparent")
+        notice_inner.pack(padx=12, pady=8, fill="x")
+        ctk.CTkLabel(
+            notice_inner, text="↻",
+            text_color="#c2622a", font=("Segoe UI", 14),
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(
+            notice_inner,
+            text="Redémarrez l'application pour appliquer le thème.",
+            text_color="#a08060", font=("Segoe UI", 11),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+
+    def _bind_swatch_click(self, widget, theme_id: str) -> None:
+        widget.bind("<Button-1>", lambda e, t=theme_id: self._on_theme_selected(t))
+        for child in widget.winfo_children():
+            child.bind("<Button-1>", lambda e, t=theme_id: self._on_theme_selected(t))
+            for grandchild in child.winfo_children():
+                grandchild.bind("<Button-1>", lambda e, t=theme_id: self._on_theme_selected(t))
+
+    def _on_theme_selected(self, theme_id: str) -> None:
+        from ui.theme import THEMES
+        if theme_id == self._active_theme:
+            return
+
+        old = self._active_theme
+        self._swatch_frames[old].configure(border_color="#2a3347")
+        self._swatch_frames[old + "_check"].place_forget()
+
+        self._active_theme = theme_id
+        self._swatch_frames[theme_id].configure(border_color=THEMES[theme_id]["ACCENT"])
+        check = self._swatch_frames[theme_id + "_check"]
+        check.place(relx=1.0, rely=0.0, anchor="ne", x=-6, y=4)
+
+        config = self._app_cfg.load()
+        config["settings"]["theme"] = theme_id
+        self._app_cfg.save(config)
+
+        self._restart_notice.pack(fill="x", pady=(12, 0))
 
     def _on_prompt_selected(self, name: str) -> None:
         self._current_prompt_name = name
