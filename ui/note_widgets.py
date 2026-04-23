@@ -36,6 +36,7 @@ class _BaseWidget(ctk.CTkFrame):
         self._on_edit_start = on_edit_start
         self._edit_box: ctk.CTkTextbox | None = None
         self._render_frame: ctk.CTkFrame | None = None
+        self._on_exit_edit: Callable[[str], None] | None = None  # set externally by VirtualScroll
 
     def enter_edit_mode(self) -> None:
         if self._render_frame:
@@ -54,6 +55,8 @@ class _BaseWidget(ctk.CTkFrame):
         if self._edit_box is None:
             return self._block.raw_markdown
         new_raw = self._edit_box.get("1.0", "end-1c")
+        if self._on_exit_edit:
+            self._on_exit_edit(new_raw)
         self._edit_box.destroy()
         self._edit_box = None
         return new_raw

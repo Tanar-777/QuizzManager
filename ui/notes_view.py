@@ -11,7 +11,6 @@ import customtkinter as ctk
 from core.md_block_parser import BlockParser, SlideBlock
 from ui.md_renderer import render as md_render
 from ui.note_search import NoteSearch
-from ui.note_widgets import _BaseWidget
 from ui.theme import (
     BG_APP, BG_HEADER, BG_CARD, BG_SIDEBAR,
     TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DIM, TEXT_EXPLAIN,
@@ -42,8 +41,6 @@ class NotesView(ctk.CTkFrame):
         self._current_file: Path | None = None
         self._parser = BlockParser()
         self._slide_blocks: list[SlideBlock] = []
-        self._widgets: list[_BaseWidget] = []
-        self._active_widget: _BaseWidget | None = None
         self._nav_history: list[int] = []
         self._search_open = False
 
@@ -108,10 +105,17 @@ class NotesView(ctk.CTkFrame):
         content_wrapper.grid_rowconfigure(0, weight=1)
         content_wrapper.grid_columnconfigure(0, weight=1)
 
-        self._content_scroll = ctk.CTkScrollableFrame(
-            content_wrapper, fg_color=BG_APP, corner_radius=0,
+        from ui.components.virtual_scroll import VirtualScroll
+        self._vs = VirtualScroll(content_wrapper)
+        self._vs.grid(row=0, column=0, sticky="nsew")
+
+        # Loading label (hidden by default)
+        self._loading_label = ctk.CTkLabel(
+            content_wrapper,
+            text="Chargement...",
+            text_color=TEXT_DIM,
+            font=FONT_SMALL,
         )
-        self._content_scroll.grid(row=0, column=0, sticky="nsew")
 
         self._search_bar = NoteSearch(
             content_wrapper,
@@ -127,8 +131,8 @@ class NotesView(ctk.CTkFrame):
     def _bind_keys(self) -> None:
         self.bind_all("<Control-f>", lambda _e: self._open_search())
         self.bind_all("<Control-F>", lambda _e: self._open_search())
-        self.bind_all("<Control-s>", lambda _e: self._save_active_widget())
-        self.bind_all("<Control-S>", lambda _e: self._save_active_widget())
+        self.bind_all("<Control-s>", lambda _e: self._vs.flush_dirty())
+        self.bind_all("<Control-S>", lambda _e: self._vs.flush_dirty())
         self.bind_all("<Up>", lambda _e: self._navigate_slide(-1))
         self.bind_all("<Down>", lambda _e: self._navigate_slide(1))
         self.bind_all("<Alt-Left>", lambda _e: self._nav_back())
@@ -163,62 +167,46 @@ class NotesView(ctk.CTkFrame):
             return
         path = self._course_path / "03_COURS" / name
         if path.exists():
-            self._load_file(path)
+            self._load_file_async(path)
 
-    def _load_file(self, path: Path) -> None:
-        self._exit_active_widget()
+    def _load_file_async(self, path: Path) -> None:
+        self._vs.flush_dirty()   # save any pending edits from previous file
+        self._vs.clear()
         self._current_file = path
+
+        # Show loading state
+        self._vs.grid_remove()
+        self._loading_label.grid(row=0, column=0, sticky="nsew")
+
+        def run():
+            text = path.read_text(encoding="utf-8")
+            blocks = self._parser.parse(text)
+            self.after(0, lambda: self._on_loaded(path, blocks))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_loaded(self, path: Path, blocks: list) -> None:
+        self._loading_label.grid_remove()
+        self._vs.grid(row=0, column=0, sticky="nsew")
+
+        self._slide_blocks = blocks
         self._current_slide_idx = 0
 
-        for widget in self._content_scroll.winfo_children():
-            widget.destroy()
-        for widget in self._toc_scroll.winfo_children():
-            widget.destroy()
-        self._widgets = []
-        self._slide_blocks = []
-
-        text = path.read_text(encoding="utf-8")
-        self._slide_blocks = self._parser.parse(text)
-
-        if not self._slide_blocks:
-            ctk.CTkLabel(
-                self._content_scroll,
-                text="Aucune slide trouvée dans ce fichier.",
-                text_color=TEXT_DIM, font=FONT_SMALL,
-            ).pack(padx=16, pady=16)
-            return
-
-        for slide in self._slide_blocks:
+        # Rebuild TOC
+        for w in self._toc_scroll.winfo_children():
+            w.destroy()
+        for slide in blocks:
             self._add_toc_entry(slide)
 
-        for slide in self._slide_blocks:
-            slide_widget = self._make_slide_widget(slide)
-            self._widgets.append(slide_widget)
+        if not blocks:
+            return
 
+        self._vs.set_slides(
+            blocks,
+            on_chat=self._open_chat_modal,
+            save_fn=self._save_slide_to_file,
+        )
         self._update_breadcrumb(0)
-
-    def _make_slide_widget(self, slide: SlideBlock) -> _BaseWidget:
-        from ui.note_widgets import SlideWidget
-        w = SlideWidget(
-            self._content_scroll,
-            block=slide,
-            on_edit_start=self._on_edit_start,
-        )
-        w.pack(fill="x", padx=8, pady=4)
-
-        btn = ctk.CTkButton(
-            self._content_scroll,
-            text="+ note",
-            width=70, height=22,
-            font=FONT_TINY,
-            fg_color="transparent",
-            border_width=1, border_color="#2a3347",
-            hover_color=SIDEBAR_HOVER,
-            text_color=TEXT_DIM,
-            command=lambda s=slide: self._open_chat_modal(s),
-        )
-        btn.pack(anchor="e", padx=12, pady=(0, 8))
-        return w
 
     def _add_toc_entry(self, slide: SlideBlock) -> None:
         btn = ctk.CTkButton(
@@ -232,11 +220,9 @@ class NotesView(ctk.CTkFrame):
         btn.pack(fill="x", pady=1)
 
     def _scroll_to_widget_idx(self, idx: int) -> None:
-        if 0 <= idx < len(self._widgets):
+        if 0 <= idx < len(self._slide_blocks):
             self._nav_history.append(idx)
-            self._content_scroll._parent_canvas.yview_moveto(
-                idx / max(len(self._widgets), 1)
-            )
+            self._vs.scroll_to(idx)
             self._update_breadcrumb(idx)
 
     def _navigate_slide(self, direction: int) -> None:
@@ -261,21 +247,7 @@ class NotesView(ctk.CTkFrame):
             text=f"{fname}  >  Slide {slide.number} — {slide.title}"
         )
 
-    def _on_edit_start(self, widget: _BaseWidget) -> None:
-        if self._active_widget and self._active_widget is not widget:
-            self._exit_active_widget()
-        self._active_widget = widget
-
-    def _exit_active_widget(self) -> None:
-        if self._active_widget:
-            new_raw = self._active_widget.exit_edit_mode()
-            self._save_raw_to_file(new_raw, self._active_widget._block.raw_markdown)
-            self._active_widget = None
-
-    def _save_active_widget(self) -> None:
-        self._exit_active_widget()
-
-    def _save_raw_to_file(self, new_raw: str, old_raw: str) -> None:
+    def _save_slide_to_file(self, idx: int, new_raw: str, old_raw: str) -> None:
         if not self._current_file or new_raw == old_raw:
             return
         text = self._current_file.read_text(encoding="utf-8")
@@ -286,7 +258,7 @@ class NotesView(ctk.CTkFrame):
         if not self._search_open:
             self._search_open = True
             self._search_bar.place(relx=0, rely=0, relwidth=1)
-            self._search_bar.open(self._widgets)
+            self._search_bar.open(self._slide_blocks)
 
     def _close_search(self) -> None:
         self._search_open = False
@@ -413,7 +385,7 @@ class NotesView(ctk.CTkFrame):
                 return
             self._append_note_to_file(self._current_file, section.number, note_text)
             modal.destroy()
-            self._load_file(self._current_file)
+            self._load_file_async(self._current_file)
 
         send_btn.configure(command=send)
         entry.bind("<Return>", send)

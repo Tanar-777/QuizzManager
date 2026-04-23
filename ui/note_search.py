@@ -74,7 +74,7 @@ class NoteSearch(ctk.CTkFrame):
             self._counter.configure(text="")
             return
         for idx, w in enumerate(self._widgets):
-            block = getattr(w, "_block", None)
+            block = getattr(w, "_block", w)  # SlideBlock has raw_markdown directly; _BaseWidget has _block.raw_markdown
             if block and query in getattr(block, "raw_markdown", "").lower():
                 self._matches.append(idx)
         total = len(self._matches)
