@@ -33,6 +33,8 @@ class Sidebar(ctk.CTkFrame):
         self._fm = file_manager
         self._llm_mgr = llm_config_manager
         self._connected_paths: set[str] = set()
+        self._scan_cache: dict[str, list[dict]] = {}  # norm_path → quiz list
+        self._quiz_frames: dict[str, ctk.CTkFrame] = {}  # norm_path → quiz_list_frame
         self._build()
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -44,11 +46,24 @@ class Sidebar(ctk.CTkFrame):
             return False
         if not self._fm.is_course_folder(norm):
             return False
-        config = self._fm.load_config(norm)
-        quizzes = self._fm.scan_quizzes(norm)
+        config = self._fm.load_config(norm)  # fast JSON read — keep synchronous
         self._connected_paths.add(norm)
-        self._render_course(norm, config, quizzes)
+        self._render_course(norm, config, quizzes=[])  # render immediately with empty list
+        self._scan_async(norm)  # start background scan
         return True
+
+    def _scan_async(self, norm: str) -> None:
+        """Scan quizzes in a background thread and update the UI when done."""
+        import threading
+
+        def run():
+            quizzes = self._fm.scan_quizzes(norm)
+            self._scan_cache[norm] = quizzes
+            if norm in self._quiz_frames:
+                frame = self._quiz_frames[norm]
+                frame.after(0, lambda: self._fill_quiz_list(frame, norm, quizzes))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def load_settings(self, settings: dict) -> None:
         self._settings_panel.load_settings(settings)
@@ -151,8 +166,8 @@ class Sidebar(ctk.CTkFrame):
             return
         self._connected_paths.add(norm)
         config = self._fm.load_config(norm)
-        quizzes = self._fm.scan_quizzes(norm)
-        self._render_course(norm, config, quizzes)
+        self._render_course(norm, config, quizzes=[])
+        self._scan_async(norm)
 
     # ── Course tree rendering ─────────────────────────────────────────────────
 
@@ -172,6 +187,7 @@ class Sidebar(ctk.CTkFrame):
 
         quiz_list_frame = ctk.CTkFrame(self._scroll, fg_color="transparent")
         quiz_list_frame.pack(fill="x", padx=(18, 0))
+        self._quiz_frames[course_path] = quiz_list_frame
 
         def toggle(_event=None):
             if quiz_list_frame.winfo_ismapped():
@@ -184,8 +200,9 @@ class Sidebar(ctk.CTkFrame):
         toggle_label.bind("<Button-1>", toggle)
 
         def refresh():
-            new_quizzes = self._fm.scan_quizzes(course_path)
-            self._fill_quiz_list(quiz_list_frame, course_path, new_quizzes)
+            # Invalidate cache and re-scan asynchronously
+            self._scan_cache.pop(course_path, None)
+            self._scan_async(course_path)
 
         ctk.CTkButton(
             header_row, text="↺", width=22, height=22,
@@ -194,7 +211,13 @@ class Sidebar(ctk.CTkFrame):
             command=refresh,
         ).grid(row=0, column=1, padx=(2, 0))
 
-        self._fill_quiz_list(quiz_list_frame, course_path, quizzes)
+        if not quizzes:
+            ctk.CTkLabel(
+                quiz_list_frame, text="Chargement...",
+                text_color=TEXT_DIM, font=FONT_SMALL,
+            ).pack(anchor="w", padx=4, pady=4)
+        else:
+            self._fill_quiz_list(quiz_list_frame, course_path, quizzes)
 
     def _fill_quiz_list(self, quiz_list_frame: ctk.CTkFrame, course_path: str, quizzes: list[dict]):
         for w in quiz_list_frame.winfo_children():
