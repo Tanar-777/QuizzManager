@@ -41,6 +41,9 @@ class NotesView(ctk.CTkFrame):
         self._current_file: Path | None = None
         self._parser = BlockParser()
         self._slide_blocks: list[SlideBlock] = []
+        self._all_blocks: list[SlideBlock] = []
+        self._current_page: int = 0
+        self.PAGE_SIZE: int = 50
         self._nav_history: list[int] = []
         self._search_open = False
 
@@ -74,6 +77,27 @@ class NotesView(ctk.CTkFrame):
             command=self._on_file_selected,
         )
         self._file_menu.pack(side="left", padx=8, pady=8)
+
+        # Page navigation (hidden when file has ≤ PAGE_SIZE slides)
+        self._page_nav = ctk.CTkFrame(header, fg_color="transparent")
+        self._page_nav.pack(side="right", padx=8)
+        ctk.CTkButton(
+            self._page_nav, text="<", width=28, height=28,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER,
+            text_color=TEXT_SECONDARY, font=FONT_SMALL,
+            command=self._prev_page,
+        ).pack(side="left")
+        self._page_label = ctk.CTkLabel(
+            self._page_nav, text="1/1", text_color=TEXT_DIM, font=FONT_TINY,
+        )
+        self._page_label.pack(side="left", padx=4)
+        ctk.CTkButton(
+            self._page_nav, text=">", width=28, height=28,
+            fg_color="transparent", hover_color=SIDEBAR_HOVER,
+            text_color=TEXT_SECONDARY, font=FONT_SMALL,
+            command=self._next_page,
+        ).pack(side="left")
+        self._page_nav.pack_forget()  # hidden until a multi-page file is loaded
 
         self._breadcrumb = ctk.CTkLabel(
             header, text="", text_color=TEXT_DIM, font=FONT_TINY, anchor="w",
@@ -198,25 +222,45 @@ class NotesView(ctk.CTkFrame):
     def _on_loaded(self, path: Path, blocks: list) -> None:
         self._loading_label.grid_remove()
         self._vs.grid(row=0, column=0, sticky="nsew")
+        self._all_blocks = blocks
+        self._current_page = 0
+        self._switch_page(0)
 
-        self._slide_blocks = blocks
+    def _switch_page(self, page: int) -> None:
+        n_pages = max(1, (len(self._all_blocks) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        page = max(0, min(page, n_pages - 1))
+        self._current_page = page
+        start = page * self.PAGE_SIZE
+        page_blocks = self._all_blocks[start:start + self.PAGE_SIZE]
+        self._slide_blocks = page_blocks
         self._current_slide_idx = 0
 
-        # Rebuild TOC
         for w in self._toc_scroll.winfo_children():
             w.destroy()
-        for slide in blocks:
-            self._add_toc_entry(slide)
+        self._build_toc_progressive(page_blocks, 0)
 
-        if not blocks:
+        if n_pages > 1:
+            self._page_nav.pack(side="right", padx=8)
+            self._page_label.configure(text=f"{page + 1}/{n_pages}")
+        else:
+            self._page_nav.pack_forget()
+
+        if not page_blocks:
             return
-
-        self._vs.set_slides(
-            blocks,
-            on_chat=self._open_chat_modal,
-            save_fn=self._save_slide_to_file,
-        )
+        self._vs.set_slides(page_blocks, on_chat=self._open_chat_modal, save_fn=self._save_slide_to_file)
         self._update_breadcrumb(0)
+
+    def _prev_page(self) -> None:
+        self._switch_page(self._current_page - 1)
+
+    def _next_page(self) -> None:
+        self._switch_page(self._current_page + 1)
+
+    def _build_toc_progressive(self, slides: list, i: int) -> None:
+        if i >= len(slides):
+            return
+        self._add_toc_entry(slides[i])
+        self.after(1, lambda: self._build_toc_progressive(slides, i + 1))
 
     def _add_toc_entry(self, slide: SlideBlock) -> None:
         btn = ctk.CTkButton(
@@ -264,9 +308,14 @@ class NotesView(ctk.CTkFrame):
     def _save_slide_to_file(self, idx: int, new_raw: str, old_raw: str) -> None:
         if not self._current_file or new_raw == old_raw:
             return
-        text = self._current_file.read_text(encoding="utf-8")
-        updated = text.replace(old_raw, new_raw, 1)
-        self._current_file.write_text(updated, encoding="utf-8")
+        path = self._current_file
+
+        def _write():
+            text = path.read_text(encoding="utf-8")
+            updated = text.replace(old_raw, new_raw, 1)
+            path.write_text(updated, encoding="utf-8")
+
+        threading.Thread(target=_write, daemon=True).start()
 
     def _open_search(self) -> None:
         if not self.winfo_ismapped():

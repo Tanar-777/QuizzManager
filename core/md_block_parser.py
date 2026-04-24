@@ -10,6 +10,7 @@ class SlideBlock:
     number: int
     title: str
     raw_markdown: str
+    inner_blocks: list = None  # pre-parsed in background by BlockParser.parse()
 
 
 @dataclass
@@ -82,7 +83,9 @@ class BlockParser:
             start = m.start()
             end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
             raw = text[start:end].rstrip()
-            slides.append(SlideBlock(number=number, title=title, raw_markdown=raw))
+            slide = SlideBlock(number=number, title=title, raw_markdown=raw)
+            slide.inner_blocks = self.parse_content(raw)
+            slides.append(slide)
         return slides
 
     def parse_content(self, text: str) -> list[Block]:

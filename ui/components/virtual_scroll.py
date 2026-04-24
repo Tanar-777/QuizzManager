@@ -34,6 +34,8 @@ class VirtualScroll(ctk.CTkFrame):
         self._debounce_id = None
         self._on_chat: Callable | None = None
         self._save_fn: Callable | None = None
+        self._spawn_queue: list[int] = []
+        self._spawn_job = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_columnconfigure(1, weight=0)
@@ -95,9 +97,24 @@ class VirtualScroll(ctk.CTkFrame):
             if idx not in needed:
                 self._recycle(idx)
 
-        for idx in sorted(needed):
-            if idx not in self._widgets:
-                self._spawn(idx)
+        to_spawn = sorted(idx for idx in needed if idx not in self._widgets)
+        if to_spawn:
+            self._spawn_queue = to_spawn
+            self._ensure_spawn_running()
+
+    def _ensure_spawn_running(self) -> None:
+        if self._spawn_job is None and self._spawn_queue:
+            self._spawn_job = self.after(0, self._process_spawn_queue)
+
+    def _process_spawn_queue(self) -> None:
+        self._spawn_job = None
+        if not self._spawn_queue:
+            return
+        idx = self._spawn_queue.pop(0)
+        if idx not in self._widgets and idx < len(self._slides):
+            self._spawn(idx)
+        if self._spawn_queue:
+            self._spawn_job = self.after(1, self._process_spawn_queue)
 
     def _spawn(self, idx: int) -> None:
         from core.md_block_parser import SlideBlock as SB
@@ -279,6 +296,10 @@ class VirtualScroll(ctk.CTkFrame):
         self._dirty.clear()
 
     def clear(self) -> None:
+        if self._spawn_job:
+            self.after_cancel(self._spawn_job)
+            self._spawn_job = None
+        self._spawn_queue.clear()
         for idx in list(self._widgets.keys()):
             container, win_id = self._widgets[idx]
             self._canvas.delete(win_id)

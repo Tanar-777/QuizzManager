@@ -110,11 +110,9 @@ class SlideWidget(_BaseWidget):
         content_area = ctk.CTkFrame(frame, fg_color="transparent")
         content_area.pack(fill="x", padx=8, pady=(4, 6))
 
-        # Render inner content blocks
-        from core.md_block_parser import BlockParser
+        # Render inner content blocks (pre-parsed in background by BlockParser.parse)
         from ui.md_renderer import render as md_render
-        inner_text = self._block.raw_markdown.split("\n", 1)[1] if "\n" in self._block.raw_markdown else ""
-        inner_blocks = BlockParser().parse_content(inner_text)
+        inner_blocks = self._block.inner_blocks or []
         md_render(inner_blocks, content_area, on_edit_start=None)
 
         # Click on header -> edit mode
