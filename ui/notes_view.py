@@ -43,6 +43,7 @@ class NotesView(ctk.CTkFrame):
         self._slide_blocks: list[SlideBlock] = []
         self._all_blocks: list[SlideBlock] = []
         self._current_page: int = 0
+        self._toc_gen: int = 0
         self.PAGE_SIZE: int = 50
         self._nav_history: list[int] = []
         self._search_open = False
@@ -237,7 +238,8 @@ class NotesView(ctk.CTkFrame):
 
         for w in self._toc_scroll.winfo_children():
             w.destroy()
-        self._build_toc_progressive(page_blocks, 0)
+        self._toc_gen += 1
+        self._build_toc_progressive(page_blocks, 0, self._toc_gen)
 
         if n_pages > 1:
             self._page_nav.pack(side="right", padx=8)
@@ -256,11 +258,11 @@ class NotesView(ctk.CTkFrame):
     def _next_page(self) -> None:
         self._switch_page(self._current_page + 1)
 
-    def _build_toc_progressive(self, slides: list, i: int) -> None:
-        if i >= len(slides):
+    def _build_toc_progressive(self, slides: list, i: int, gen: int) -> None:
+        if gen != self._toc_gen or i >= len(slides):
             return
         self._add_toc_entry(slides[i])
-        self.after(1, lambda: self._build_toc_progressive(slides, i + 1))
+        self.after(1, lambda: self._build_toc_progressive(slides, i + 1, gen))
 
     def _add_toc_entry(self, slide: SlideBlock) -> None:
         btn = ctk.CTkButton(

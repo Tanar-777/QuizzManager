@@ -16,8 +16,8 @@ class VirtualScroll(ctk.CTkFrame):
     before widget is recycled.
     """
 
-    BUFFER_PX = 300
-    ESTIMATED_H = 200
+    BUFFER_PX = 600
+    ESTIMATED_H = 400
     AUTOSAVE_MS = 800
 
     def __init__(self, parent, **kwargs):
@@ -114,16 +114,18 @@ class VirtualScroll(ctk.CTkFrame):
         if idx not in self._widgets and idx < len(self._slides):
             self._spawn(idx)
         if self._spawn_queue:
-            self._spawn_job = self.after(1, self._process_spawn_queue)
+            self._spawn_job = self.after(0, self._process_spawn_queue)
 
     def _spawn(self, idx: int) -> None:
         from core.md_block_parser import SlideBlock as SB
         from ui.note_widgets import SlideWidget
 
+        original = self._slides[idx]
         block = SB(
-            number=self._slides[idx].number,
-            title=self._slides[idx].title,
+            number=original.number,
+            title=original.title,
             raw_markdown=self._content[idx],
+            inner_blocks=original.inner_blocks,  # carry pre-parsed blocks
         )
 
         container = tk.Frame(self._canvas, bg=BG_APP)
@@ -166,6 +168,9 @@ class VirtualScroll(ctk.CTkFrame):
                 self._recalculate_positions()
                 self._update_scrollregion()
                 self._reposition_all()
+                # Re-evaluate viewport with corrected positions so the queue
+                # reflects what's actually visible after the height update.
+                self.after(0, self._update_viewport)
         container.bind("<Configure>", _on_first_configure)
 
     def _resize_all_windows(self) -> None:
