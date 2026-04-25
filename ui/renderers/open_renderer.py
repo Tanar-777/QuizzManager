@@ -129,6 +129,15 @@ class OpenRenderer(QuestionRenderer):
         if self._explanation_frame:
             self._explanation_frame.pack(fill="x", padx=14, pady=(0, 8))
 
+    def restore_text(self, text: str) -> None:
+        """Restore previously typed text when re-spawning a recycled card."""
+        if self._textbox and text:
+            self._textbox.insert("1.0", text)
+
+    def mark_validated(self) -> None:
+        """Mark as already validated so Valider button won't fire again."""
+        self._validated = True
+
     # ── Direct mode ───────────────────────────────────────────────────────────
 
     def _handle_validate(self):

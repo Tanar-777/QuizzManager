@@ -106,6 +106,15 @@ class MCQRenderer(QuestionRenderer):
                 rb.configure(text_color=TEXT_DIM)
         self._explanation_frame.pack(fill="x", padx=14, pady=(6, 6))
 
+    def restore_answer(self, idx: int) -> None:
+        """Silently restore a previously selected answer when re-spawning a recycled card."""
+        if self._var is not None:
+            self._var.set(idx)
+
+    def mark_answered(self) -> None:
+        """Prevent on_answered callback from firing again on a restored card."""
+        self._answered = True
+
     # ── Internal ──────────────────────────────────────────────────────────────
 
     def _handle_select(self, idx: int):
