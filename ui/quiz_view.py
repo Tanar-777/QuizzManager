@@ -65,9 +65,34 @@ class QuizView(ctk.CTkFrame):
         self._correction_mode: str = "final"
         self._pending_render: Optional[str] = None
         self._pending_last_score: Optional[tuple] = None
+        self._render_queue: list = []
+        self._render_job: Optional[str] = None
+        self._render_gen: int = 0
         self._build()
 
     # ── Public API ────────────────────────────────────────────────────────────
+
+    def show_loading(self) -> None:
+        """Show indeterminate loading state (called before async data fetch)."""
+        if self._render_job is not None:
+            self.after_cancel(self._render_job)
+            self._render_job = None
+        if self._pending_render is not None:
+            self.after_cancel(self._pending_render)
+            self._pending_render = None
+        self._render_queue.clear()
+        self._render_gen += 1
+        self._show_loading()
+
+    def show_error(self, message: str) -> None:
+        """Show error state after a failed async load."""
+        for w in self._scroll.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(
+            self._scroll,
+            text=f"Erreur : {message}",
+            text_color="#ef4444", font=FONT_TITLE,
+        ).pack(expand=True, pady=60)
 
     def load_session(
         self,
@@ -79,6 +104,11 @@ class QuizView(ctk.CTkFrame):
         if self._pending_render is not None:
             self.after_cancel(self._pending_render)
             self._pending_render = None
+        if self._render_job is not None:
+            self.after_cancel(self._render_job)
+            self._render_job = None
+        self._render_queue.clear()
+        self._render_gen += 1
 
         self._session = session
         self._correction_mode = correction_mode
@@ -226,28 +256,42 @@ class QuizView(ctk.CTkFrame):
             w.destroy()
         self._renderers = []
 
-        for sq in self._session.questions:
-            renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
-            renderer = renderer_cls()
+        if not self._session or not self._session.questions:
+            return
 
-            is_interactive = sq.question.question_type in ("mcq", "open")
-            if self._correction_mode == "direct" and is_interactive:
-                def make_callback(sq_=sq):
-                    def on_answered(_chosen):
-                        if sq_.question.question_type == "mcq":
-                            self._session.answers[sq_.question.id] = _chosen
-                        else:
-                            # Open: mark as "answered" with a sentinel
-                            self._session.answers[sq_.question.id] = -2
-                        self._maybe_finish_direct()
-                    return on_answered
-                card = renderer.render(self._scroll, sq, on_answered=make_callback())
-            else:
-                card = renderer.render(self._scroll, sq)
+        self._render_queue = list(self._session.questions)
+        gen = self._render_gen
+        self._process_render_queue(gen)
 
-            card.pack(fill="x", pady=6)
-            self._renderers.append((sq.question.id, sq.question.question_type, renderer,
-                                    sq.correct_index, sq))
+    def _process_render_queue(self, gen: int) -> None:
+        self._render_job = None
+        if gen != self._render_gen or not self._render_queue:
+            return
+
+        sq = self._render_queue.pop(0)
+        renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
+        renderer = renderer_cls()
+
+        is_interactive = sq.question.question_type in ("mcq", "open")
+        if self._correction_mode == "direct" and is_interactive:
+            def make_callback(sq_=sq):
+                def on_answered(_chosen):
+                    if sq_.question.question_type == "mcq":
+                        self._session.answers[sq_.question.id] = _chosen
+                    else:
+                        self._session.answers[sq_.question.id] = -2
+                    self._maybe_finish_direct()
+                return on_answered
+            card = renderer.render(self._scroll, sq, on_answered=make_callback())
+        else:
+            card = renderer.render(self._scroll, sq)
+
+        card.pack(fill="x", pady=6)
+        self._renderers.append((sq.question.id, sq.question.question_type, renderer,
+                                sq.correct_index, sq))
+
+        if self._render_queue:
+            self._render_job = self.after(0, lambda: self._process_render_queue(gen))
 
     # ── Correction logic ──────────────────────────────────────────────────────
 

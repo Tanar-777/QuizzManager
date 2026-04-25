@@ -1,3 +1,4 @@
+import threading
 from typing import Optional
 import customtkinter as ctk
 
@@ -126,17 +127,46 @@ class AppWindow(ctk.CTk):
         self._quiz_view.grid()
         self._current_course_path = course_path
         self._current_quiz_path = quiz_path
-        meta, questions = self._fm.load_quiz(quiz_path)
+        self._quiz_view.show_loading()
+        threading.Thread(
+            target=self._load_quiz_bg,
+            args=(course_path, quiz_path),
+            daemon=True,
+        ).start()
+
+    def _load_quiz_bg(self, course_path: str, quiz_path: str) -> None:
+        try:
+            meta, questions = self._fm.load_quiz(quiz_path)
+            issues = self._validator.validate(meta, questions)
+            last_score = self._fm.get_last_score(course_path, quiz_path)
+        except Exception as e:
+            self.after(0, lambda: self._quiz_view.show_error(str(e)))
+            return
+        self.after(0, lambda: self._on_quiz_data_ready(
+            course_path, quiz_path, meta, questions, issues, last_score
+        ))
+
+    def _on_quiz_data_ready(
+        self,
+        course_path: str,
+        quiz_path: str,
+        meta: dict,
+        questions: list,
+        issues: list,
+        last_score,
+    ) -> None:
+        self._current_course_path = course_path
+        self._current_quiz_path = quiz_path
         self._current_meta = meta
         self._current_questions = questions
-        self._current_issues = self._validator.validate(meta, questions)
-        self._load_session()
+        self._current_issues = issues
+        self._load_session(last_score=last_score)
 
     def _on_settings_changed(self, settings: dict):
         if self._current_quiz_path:
             self._load_session()
 
-    def _load_session(self):
+    def _load_session(self, last_score=None) -> None:
         settings = self._sidebar.get_settings()
         filtered = self._apply_filters(self._current_questions, settings)
         randomize = settings.get("randomize_order", True)
@@ -150,10 +180,11 @@ class AppWindow(ctk.CTk):
         )
         self._current_session = session
 
-        last_score = self._fm.get_last_score(
-            self._current_course_path,
-            self._current_quiz_path,
-        )
+        if last_score is None:
+            last_score = self._fm.get_last_score(
+                self._current_course_path,
+                self._current_quiz_path,
+            )
         self._quiz_view.load_session(
             session, last_score,
             correction_mode=correction_mode,
