@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from typing import Callable, TYPE_CHECKING
 
+import tkinter as tk
 import customtkinter as ctk
 
 from core.md_block_parser import (
@@ -78,11 +79,24 @@ class SlideWidget(_BaseWidget):
         super().__init__(parent, block=block, on_edit_start=on_edit_start, **kwargs)
         self._render_frame = self._build()
 
+    # tag → (fg, bold_font)
+    _CALLOUT_TAGS: dict[str, tuple[str, bool]] = {
+        "note":       ("#4a9eff", True),
+        "tip":        ("#3dba6f", True),
+        "warning":    ("#f0b429", True),
+        "definition": ("#9b59b6", True),
+        "important":  ("#e05d5d", True),
+    }
+    _CALLOUT_ICONS: dict[str, str] = {
+        "note": "ℹ", "tip": "✓", "warning": "⚠",
+        "definition": "◆", "important": "!",
+    }
+
     def _build(self) -> ctk.CTkFrame:
         frame = ctk.CTkFrame(self, fg_color="transparent")
         frame.pack(fill="x")
 
-        # Header row: badge + title
+        # Header row: badge + title  (kept as CTk for visual quality)
         header = ctk.CTkFrame(frame, fg_color="#1e3a5f", corner_radius=4)
         header.pack(fill="x", padx=6, pady=(6, 2))
 
@@ -103,21 +117,80 @@ class SlideWidget(_BaseWidget):
             anchor="w",
         ).pack(side="left", fill="x", expand=True, padx=(0, 6), pady=4)
 
-        # Separator
         ctk.CTkFrame(frame, height=1, fg_color="#2a3a5a").pack(fill="x", padx=6)
 
-        # Content area — lazy: rendered inline by NoteRenderer
-        content_area = ctk.CTkFrame(frame, fg_color="transparent")
-        content_area.pack(fill="x", padx=8, pady=(4, 6))
-
-        # Render inner content blocks (pre-parsed in background by BlockParser.parse)
-        from ui.md_renderer import render as md_render
+        # Content: one native tk.Text widget instead of N CTkWidgets — ~10× faster
         inner_blocks = self._block.inner_blocks or []
-        md_render(inner_blocks, content_area, on_edit_start=None)
+        if inner_blocks:
+            txt = tk.Text(
+                frame,
+                bg=BG_APP, fg=TEXT_SECONDARY,
+                font=FONT_SMALL,
+                wrap="word",
+                relief="flat", borderwidth=0,
+                padx=10, pady=6,
+                cursor="arrow",
+                spacing1=1, spacing3=3,
+                state="normal",
+            )
+            # Style tags
+            txt.tag_configure("code",
+                              background="#2a2a4a", foreground="#c0c8e8",
+                              font=("Courier New", 10), lmargin1=8, lmargin2=8)
+            txt.tag_configure("lang", foreground=TEXT_DIM, font=FONT_TINY)
+            txt.tag_configure("dim",  foreground=TEXT_DIM)
+            for ctype, (fg, _) in self._CALLOUT_TAGS.items():
+                txt.tag_configure(f"c_{ctype}",
+                                  foreground=fg, font=("Segoe UI", 10, "bold"))
 
-        # Click on header -> edit mode
+            total_lines = 0
+            for block in inner_blocks:
+                if isinstance(block, ParagraphBlock):
+                    content = block.content.strip()
+                    if content:
+                        txt.insert("end", content + "\n")
+                        total_lines += max(1, len(content) // 62) + 1
+                elif isinstance(block, CalloutBlock):
+                    tag = f"c_{block.callout_type}"
+                    icon = self._CALLOUT_ICONS.get(block.callout_type, "•")
+                    header_line = icon + (f" {block.title}" if block.title else "")
+                    txt.insert("end", header_line + "  ", tag)
+                    txt.insert("end", block.body + "\n")
+                    total_lines += max(1, len(block.body) // 62) + 1
+                elif isinstance(block, CodeBlock):
+                    if block.language and block.language != "text":
+                        txt.insert("end", block.language + "\n", "lang")
+                        total_lines += 1
+                    for line in block.code.splitlines():
+                        txt.insert("end", line + "\n", "code")
+                    total_lines += len(block.code.splitlines()) + 1
+                elif isinstance(block, TableBlock):
+                    all_rows = [block.headers] + block.rows
+                    col_widths = [
+                        max(len(str(r[c])) for r in all_rows if c < len(r))
+                        for c in range(len(block.headers))
+                    ]
+                    for ri, row in enumerate(all_rows):
+                        line = "  ".join(
+                            str(cell).ljust(col_widths[ci])
+                            for ci, cell in enumerate(row)
+                        )
+                        txt.insert("end", line + "\n", "lang" if ri == 0 else "")
+                        if ri == 0:
+                            txt.insert("end",
+                                       "─" * min(60, sum(col_widths) + 2 * len(col_widths)) + "\n",
+                                       "lang")
+                    txt.insert("end", "\n")
+                    total_lines += len(all_rows) + 2
+                elif isinstance(block, ImageBlock):
+                    txt.insert("end",
+                               f"[Image: {block.alt or block.path}]\n", "dim")
+                    total_lines += 1
+
+            txt.configure(state="disabled", height=max(2, total_lines))
+            txt.pack(fill="x", padx=6, pady=(4, 6))
+
         header.bind("<Button-1>", lambda _e: self.enter_edit_mode())
-
         return frame
 
 
