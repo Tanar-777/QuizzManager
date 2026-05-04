@@ -24,11 +24,6 @@ _RENDERER_MAP = {
 
 
 class QuizView(ctk.CTkFrame):
-    ESTIMATED_H = 280
-    BUFFER_PX = 600
-    GAP = 8
-    _FRICTION = 0.78
-    _SPEED = 0.04
 
     def __init__(self, parent, on_save: Callable, **kwargs):
         super().__init__(parent, **kwargs)
@@ -36,43 +31,40 @@ class QuizView(ctk.CTkFrame):
         self._session: Optional[Session] = None
         self._correction_mode: str = "final"
         self._pending_last_score: Optional[tuple] = None
-        self._pending_render: Optional[str] = None
 
-        # Virtual scroll state
-        self._vs_questions: list = []
-        self._vs_widgets: dict[int, tuple] = {}   # idx → (container, win_id, renderer)
-        self._vs_heights: dict[int, int] = {}
-        self._vs_positions: list[int] = []
-        self._corrections_shown: set = set()       # question IDs where correction visible
-        self._open_texts: dict[str, str] = {}      # open question ID → saved text
-        self._spawn_queue: list[int] = []
-        self._spawn_job: Optional[str] = None
-        self._overlay_ids: list[int] = []          # canvas item IDs for non-question overlays
+        # Progressive render state
+        self._cards: list[tuple] = []        # (ShuffledQuestion, QuestionRenderer)
+        self._render_queue: list = []
+        self._render_job: Optional[str] = None
 
-        # Smooth scroll
-        self._scroll_vel: float = 0.0
-        self._scroll_anim: bool = False
+        # UI refs populated in _build()
+        self._scroll_frame: Optional[ctk.CTkScrollableFrame] = None
+        self._loading_frame: Optional[tk.Frame] = None
+        self._loading_label: Optional[ctk.CTkLabel] = None
+        self._progress_bar: Optional[ctk.CTkProgressBar] = None
 
         self._build()
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
     def show_loading(self) -> None:
-        """Show spinner immediately — call before async quiz data fetch."""
-        if self._pending_render is not None:
-            self.after_cancel(self._pending_render)
-            self._pending_render = None
-        self._show_loading_indicator()
+        if self._render_job is not None:
+            self.after_cancel(self._render_job)
+            self._render_job = None
+        self._render_queue.clear()
+        self._cards.clear()
+        for w in self._scroll_frame.winfo_children():
+            w.destroy()
+        self._scroll_frame.grid_remove()
+        self._loading_frame.grid(row=0, column=0, sticky="nsew")
+        self._loading_label.configure(text="Chargement du quiz…", text_color=TEXT_SECONDARY)
+        self._progress_bar.set(0)
+        self._progress_bar.pack(pady=(0, 0))
 
     def show_error(self, message: str) -> None:
-        self._show_loading_indicator()   # clears existing content
-        self._clear_overlays()
-        lbl = ctk.CTkLabel(
-            self._canvas, text=f"Erreur : {message}",
-            text_color="#ef4444", font=FONT_TITLE,
-        )
-        win_id = self._canvas.create_window(20, 60, anchor="nw", window=lbl)
-        self._overlay_ids.append(win_id)
+        self.show_loading()
+        self._loading_label.configure(text=f"Erreur : {message}", text_color="#ef4444")
+        self._progress_bar.pack_forget()
 
     def load_session(
         self,
@@ -81,20 +73,21 @@ class QuizView(ctk.CTkFrame):
         correction_mode: str = "final",
         issues: Optional[list[ValidationIssue]] = None,
     ) -> None:
-        if self._pending_render is not None:
-            self.after_cancel(self._pending_render)
-            self._pending_render = None
+        if self._render_job is not None:
+            self.after_cancel(self._render_job)
+            self._render_job = None
 
         self._session = session
         self._correction_mode = correction_mode
         self._pending_last_score = last_score
-        self._corrections_shown = set()
-        self._open_texts = {}
+        self._cards.clear()
+        self._render_queue.clear()
 
         self._rebuild_chrome()
         self._refresh_warnings(issues or [])
-        self._show_loading_indicator()
-        self._pending_render = self.after(40, self._deferred_load)
+        self.show_loading()
+        self._render_queue = list(session.questions)
+        self._render_job = self.after(40, self._render_next_card)
 
     # ── Build ──────────────────────────────────────────────────────────────────
 
@@ -111,48 +104,72 @@ class QuizView(ctk.CTkFrame):
         content.grid_columnconfigure(0, weight=1)
         content.grid_rowconfigure(0, weight=1)
 
-        self._canvas = tk.Canvas(content, bg=BG_APP, highlightthickness=0)
-        self._canvas.grid(row=0, column=0, sticky="nsew", padx=(12, 0), pady=8)
+        # Loading overlay (shown during render and as placeholder)
+        self._loading_frame = tk.Frame(content, bg=BG_APP)
+        self._loading_frame.grid(row=0, column=0, sticky="nsew")
+        self._loading_label = ctk.CTkLabel(
+            self._loading_frame,
+            text="Sélectionne un quiz dans la barre latérale",
+            text_color=TEXT_DIM, font=FONT_TITLE,
+        )
+        self._loading_label.pack(pady=(80, 14))
+        self._progress_bar = ctk.CTkProgressBar(
+            self._loading_frame, width=280, mode="determinate",
+            progress_color=ACCENT,
+        )
+        self._progress_bar.set(0)
+        # Not packed until show_loading() is called
 
-        self._scrollbar = ctk.CTkScrollbar(content, orientation="vertical")
-        self._scrollbar.grid(row=0, column=1, sticky="ns", pady=8)
-
-        self._canvas.configure(yscrollcommand=self._on_yscroll)
-        self._scrollbar.configure(command=self._canvas.yview)
-        self._canvas.bind("<MouseWheel>", self._on_mousewheel)
-        self._canvas.bind("<Configure>", self._on_canvas_configure)
+        # Scroll frame (hidden until all cards are rendered)
+        self._scroll_frame = ctk.CTkScrollableFrame(content, fg_color=BG_APP)
 
         self._footer = ctk.CTkFrame(self, fg_color=BG_HEADER, corner_radius=0)
         self._footer.pack(fill="x")
 
-        self._show_placeholder()
+    # ── Progressive render ─────────────────────────────────────────────────────
 
-    # ── Smooth scroll ──────────────────────────────────────────────────────────
-
-    def _on_mousewheel(self, event: tk.Event) -> None:
-        self._scroll_vel += int(-1 * (event.delta / 120)) * self._SPEED
-        if not self._scroll_anim:
-            self._scroll_anim = True
-            self._scroll_tick()
-
-    def _scroll_tick(self) -> None:
-        if abs(self._scroll_vel) < 0.0003:
-            self._scroll_vel = 0.0
-            self._scroll_anim = False
+    def _render_next_card(self) -> None:
+        self._render_job = None
+        if not self._render_queue:
+            self._on_all_rendered()
             return
-        top = self._canvas.yview()[0]
-        self._canvas.yview_moveto(max(0.0, min(1.0, top + self._scroll_vel)))
-        self._scroll_vel *= self._FRICTION
-        self.after(16, self._scroll_tick)
 
-    def _on_yscroll(self, *args) -> None:
-        self._scrollbar.set(*args)
-        self._vs_update_viewport()
+        sq = self._render_queue.pop(0)
+        total = len(self._session.questions)
+        done = total - len(self._render_queue)
+        self._progress_bar.set(done / total)
+        self._loading_label.configure(
+            text=f"Chargement… {done} / {total} questions",
+            text_color=TEXT_SECONDARY,
+        )
 
-    def _on_canvas_configure(self, event: tk.Event) -> None:
-        self._vs_update_scrollregion()
-        self._vs_resize_windows()
-        self._vs_update_viewport()
+        renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
+        renderer = renderer_cls()
+
+        if self._correction_mode == "direct" and sq.question.question_type in ("mcq", "open"):
+            def make_cb(sq_=sq):
+                def on_answered(_chosen):
+                    if sq_.question.question_type == "mcq":
+                        self._session.answers[sq_.question.id] = _chosen
+                    else:
+                        self._session.answers[sq_.question.id] = -2
+                    self._maybe_finish_direct()
+                return on_answered
+            card = renderer.render(self._scroll_frame, sq, on_answered=make_cb())
+        else:
+            card = renderer.render(self._scroll_frame, sq)
+
+        card.pack(fill="x", padx=12, pady=(0, 8))
+        self._cards.append((sq, renderer))
+        self._render_job = self.after(0, self._render_next_card)
+
+    def _on_all_rendered(self) -> None:
+        self._loading_frame.grid_remove()
+        self._scroll_frame.grid(row=0, column=0, sticky="nsew", padx=(12, 0), pady=8)
+        # Force CTkScrollableFrame to recalculate its scrollregion after becoming visible.
+        # Without this, the internal canvas may not know the full content height yet
+        # (Configure events were suppressed while the frame was hidden).
+        self.update_idletasks()
 
     # ── Chrome (header + footer) ──────────────────────────────────────────────
 
@@ -232,246 +249,18 @@ class QuizView(ctk.CTkFrame):
             command=self._warning_frame.pack_forget,
         ).pack(side="right")
 
-    # ── Overlays (loading, placeholder, error) ─────────────────────────────────
-
-    def _clear_overlays(self) -> None:
-        for item_id in self._overlay_ids:
-            try:
-                self._canvas.delete(item_id)
-            except Exception:
-                pass
-        self._overlay_ids.clear()
-
-    def _show_placeholder(self) -> None:
-        self._clear_overlays()
-        lbl = ctk.CTkLabel(
-            self._canvas,
-            text="Sélectionne un quiz dans la barre latérale",
-            text_color=TEXT_DIM, font=FONT_TITLE,
-        )
-        win_id = self._canvas.create_window(20, 60, anchor="nw", window=lbl)
-        self._overlay_ids.append(win_id)
-
-    def _show_loading_indicator(self) -> None:
-        self._vs_clear()
-        self._clear_overlays()
-        self._canvas.configure(scrollregion=(0, 0, 0, 0))
-
-        frame = tk.Frame(self._canvas, bg=BG_APP)
-        lbl = ctk.CTkLabel(
-            frame, text="Chargement du quiz…",
-            text_color=TEXT_SECONDARY, font=FONT_TITLE,
-        )
-        lbl.pack(pady=(0, 14))
-        bar = ctk.CTkProgressBar(frame, width=220, mode="indeterminate", progress_color=ACCENT)
-        bar.pack()
-        bar.start()
-
-        win_id = self._canvas.create_window(20, 60, anchor="nw", window=frame)
-        self._overlay_ids.append(win_id)
-        self.update_idletasks()
-
-    # ── Virtual scroll infrastructure ──────────────────────────────────────────
-
-    def _vs_recalculate_positions(self) -> None:
-        pos = [0]
-        for i in range(len(self._vs_questions)):
-            h = self._vs_heights.get(i, self.ESTIMATED_H)
-            pos.append(pos[-1] + h + self.GAP)
-        self._vs_positions = pos
-
-    def _vs_update_scrollregion(self) -> None:
-        total_h = self._vs_positions[-1] if len(self._vs_positions) > 1 else 0
-        w = self._canvas.winfo_width()
-        self._canvas.configure(scrollregion=(0, 0, w, total_h + 20))
-
-    def _vs_update_viewport(self) -> None:
-        if not self._vs_questions or not self._vs_positions:
-            return
-        y1, y2 = self._canvas.yview()
-        total = self._vs_positions[-1] if len(self._vs_positions) > 1 else 1
-        top_px = y1 * total
-        bot_px = y2 * total
-
-        needed: set[int] = set()
-        for i in range(len(self._vs_questions)):
-            s_top = self._vs_positions[i]
-            s_bot = (self._vs_positions[i + 1]
-                     if i + 1 < len(self._vs_positions)
-                     else s_top + self.ESTIMATED_H)
-            if s_bot > top_px - self.BUFFER_PX and s_top < bot_px + self.BUFFER_PX:
-                needed.add(i)
-
-        for idx in list(self._vs_widgets.keys()):
-            if idx not in needed:
-                self._vs_recycle(idx)
-
-        to_spawn = sorted(idx for idx in needed if idx not in self._vs_widgets)
-        if to_spawn:
-            self._spawn_queue = to_spawn
-            self._ensure_spawn_running()
-
-    def _ensure_spawn_running(self) -> None:
-        if self._spawn_job is None and self._spawn_queue:
-            self._spawn_job = self.after(0, self._process_spawn_queue)
-
-    def _process_spawn_queue(self) -> None:
-        self._spawn_job = None
-        if not self._spawn_queue:
-            return
-        idx = self._spawn_queue.pop(0)
-        if idx not in self._vs_widgets and idx < len(self._vs_questions):
-            self._vs_spawn(idx)
-        if self._spawn_queue:
-            self._spawn_job = self.after(0, self._process_spawn_queue)
-
-    def _vs_spawn(self, idx: int) -> None:
-        sq = self._vs_questions[idx]
-        renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
-        renderer = renderer_cls()
-
-        container = tk.Frame(self._canvas, bg=BG_APP)
-
-        is_interactive = sq.question.question_type in ("mcq", "open")
-        if self._correction_mode == "direct" and is_interactive:
-            def make_callback(sq_=sq):
-                def on_answered(_chosen):
-                    if sq_.question.question_type == "mcq":
-                        self._session.answers[sq_.question.id] = _chosen
-                    else:
-                        self._session.answers[sq_.question.id] = -2
-                    self._corrections_shown.add(sq_.question.id)
-                    self._maybe_finish_direct()
-                return on_answered
-            card = renderer.render(container, sq, on_answered=make_callback())
-        else:
-            card = renderer.render(container, sq)
-
-        card.pack(fill="x")
-
-        # Restore saved state
-        qid = sq.question.id
-        if sq.question.question_type == "mcq":
-            saved = self._session.answers.get(qid)
-            if saved is not None and saved >= 0:
-                renderer.restore_answer(saved)
-                renderer.mark_answered()
-        elif sq.question.question_type == "open":
-            saved_text = self._open_texts.get(qid, "")
-            if saved_text:
-                renderer.restore_text(saved_text)
-            if qid in self._session.answers:
-                renderer.mark_validated()
-
-        if qid in self._corrections_shown:
-            renderer.show_correction(sq.correct_index)
-
-        # Bind mousewheel on all children so scrolling works over cards
-        self._bind_scroll(container)
-
-        y_pos = self._vs_positions[idx]
-        canvas_w = max(self._canvas.winfo_width() - 8, 10)
-        win_id = self._canvas.create_window(4, y_pos, anchor="nw", window=container, width=canvas_w)
-        self._vs_widgets[idx] = (container, win_id, renderer)
-
-        def _on_configure(event, i=idx):
-            container.unbind("<Configure>")
-            actual_h = event.height
-            if actual_h > 10 and actual_h != self._vs_heights.get(i, 0):
-                self._vs_heights[i] = actual_h
-                self._vs_recalculate_positions()
-                self._vs_update_scrollregion()
-                self._vs_reposition_all()
-                self.after(0, self._vs_update_viewport)
-        container.bind("<Configure>", _on_configure)
-
-    def _bind_scroll(self, widget: tk.Widget) -> None:
-        widget.bind("<MouseWheel>", self._on_mousewheel, add="+")
-        for child in widget.winfo_children():
-            self._bind_scroll(child)
-
-    def _vs_recycle(self, idx: int) -> None:
-        if idx not in self._vs_widgets:
-            return
-        container, win_id, renderer = self._vs_widgets[idx]
-        sq = self._vs_questions[idx]
-
-        # Save volatile state before destroying widget
-        if sq.question.question_type == "mcq" and self._correction_mode == "final":
-            answer = renderer.get_answer()
-            if answer is not None:
-                self._session.answers[sq.question.id] = answer
-        elif sq.question.question_type == "open":
-            text = renderer.get_text_answer()
-            if text:
-                self._open_texts[sq.question.id] = text
-
-        self._canvas.delete(win_id)
-        container.destroy()
-        del self._vs_widgets[idx]
-
-    def _vs_resize_windows(self) -> None:
-        canvas_w = max(self._canvas.winfo_width() - 8, 10)
-        for idx, (container, win_id, renderer) in self._vs_widgets.items():
-            self._canvas.itemconfigure(win_id, width=canvas_w)
-
-    def _vs_reposition_all(self) -> None:
-        for idx, (container, win_id, renderer) in self._vs_widgets.items():
-            self._canvas.coords(win_id, 4, self._vs_positions[idx])
-
-    def _vs_clear(self) -> None:
-        if self._spawn_job:
-            self.after_cancel(self._spawn_job)
-            self._spawn_job = None
-        self._spawn_queue.clear()
-        for idx in list(self._vs_widgets.keys()):
-            container, win_id, renderer = self._vs_widgets[idx]
-            self._canvas.delete(win_id)
-            container.destroy()
-        self._vs_widgets.clear()
-        self._vs_questions = []
-        self._vs_heights = {}
-        self._vs_positions = []
-
-    # ── Deferred quiz setup ────────────────────────────────────────────────────
-
-    def _deferred_load(self) -> None:
-        self._pending_render = None
-        self._clear_overlays()
-        self._vs_questions = list(self._session.questions)
-        self._vs_heights = {i: self.ESTIMATED_H for i in range(len(self._vs_questions))}
-        self._vs_recalculate_positions()
-        self._vs_update_scrollregion()
-        self.after(0, self._vs_update_viewport)
-
     # ── Correction ─────────────────────────────────────────────────────────────
 
     def _do_correction(self) -> None:
-        # Capture answers + text from currently-visible renderers before they may be recycled
-        for idx, (container, win_id, renderer) in self._vs_widgets.items():
-            sq = self._vs_questions[idx]
-            if sq.question.question_type == "mcq":
-                answer = renderer.get_answer()
-                if answer is not None:
-                    self._session.answers[sq.question.id] = answer
-            elif sq.question.question_type == "open":
-                text = renderer.get_text_answer()
-                if text:
-                    self._open_texts[sq.question.id] = text
-
-        # Mark all corrections as shown; show on currently-rendered cards
-        self._corrections_shown.update(sq.question.id for sq in self._vs_questions)
-        for idx, (container, win_id, renderer) in self._vs_widgets.items():
-            sq = self._vs_questions[idx]
-            if sq.question.question_type in ("mcq", "open"):
-                renderer.show_correction(sq.correct_index)
-
-        # Build results from stored answers (works for recycled cards too)
         results = []
-        for sq in self._vs_questions:
+        for sq, renderer in self._cards:
             q = sq.question
             if q.question_type == "mcq":
+                chosen = renderer.get_answer()
+                if chosen is not None:
+                    self._session.answers[q.id] = chosen
                 chosen = self._session.answers.get(q.id)
+                renderer.show_correction(sq.correct_index)
                 is_correct = chosen is not None and chosen == sq.correct_index
                 results.append({
                     "id": q.id,
@@ -481,7 +270,8 @@ class QuizView(ctk.CTkFrame):
                     "expected": sq.shuffled_options[sq.correct_index],
                 })
             elif q.question_type == "open":
-                text = self._open_texts.get(q.id, "")
+                text = renderer.get_text_answer()
+                renderer.show_correction()
                 results.append({
                     "id": q.id,
                     "topic": q.topic,
@@ -495,7 +285,7 @@ class QuizView(ctk.CTkFrame):
 
     def _maybe_finish_direct(self) -> None:
         interactive_ids = {
-            sq.question.id for sq in self._vs_questions
+            sq.question.id for sq, _ in self._cards
             if sq.question.question_type in ("mcq", "open")
         }
         if interactive_ids and interactive_ids.issubset(self._session.answers.keys()):
