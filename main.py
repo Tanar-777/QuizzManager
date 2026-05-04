@@ -1,5 +1,12 @@
 import logging
 import customtkinter as ctk
+
+# Apply the saved theme before UI modules are imported so that their
+# module-level `from ui.theme import XYZ` picks up the right palette.
+from core.config_manager import ConfigManager
+from ui import theme as _theme
+_theme.apply_theme(ConfigManager().load()["settings"].get("theme", "blue_night"))
+
 from ui.app_window import AppWindow
 
 
