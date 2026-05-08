@@ -67,29 +67,29 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| QSTART-01 | TBD | Pending |
-| QSTART-02 | TBD | Pending |
-| QSTART-03 | TBD | Pending |
-| QCFG-01 | TBD | Pending |
-| QCFG-02 | TBD | Pending |
-| QCFG-03 | TBD | Pending |
-| QCFG-04 | TBD | Pending |
-| QCFG-05 | TBD | Pending |
-| SBAR-01 | TBD | Pending |
-| SBAR-02 | TBD | Pending |
-| SBAR-03 | TBD | Pending |
-| RECAP-01 | TBD | Pending |
-| RECAP-02 | TBD | Pending |
-| RECAP-03 | TBD | Pending |
-| RECAP-04 | TBD | Pending |
-| RECAP-05 | TBD | Pending |
-| RECAP-06 | TBD | Pending |
+| QSTART-01 | Phase 1 | Pending |
+| QSTART-02 | Phase 1 | Pending |
+| QSTART-03 | Phase 1 | Pending |
+| QCFG-01 | Phase 1 | Pending |
+| QCFG-02 | Phase 1 | Pending |
+| QCFG-03 | Phase 1 | Pending |
+| QCFG-04 | Phase 1 | Pending |
+| QCFG-05 | Phase 1 | Pending |
+| SBAR-01 | Phase 2 | Pending |
+| SBAR-02 | Phase 2 | Pending |
+| SBAR-03 | Phase 2 | Pending |
+| RECAP-01 | Phase 3 | Pending |
+| RECAP-02 | Phase 3 | Pending |
+| RECAP-03 | Phase 3 | Pending |
+| RECAP-04 | Phase 3 | Pending |
+| RECAP-05 | Phase 3 | Pending |
+| RECAP-06 | Phase 3 | Pending |
 
 **Coverage:**
 - v1 requirements: 17 total
-- Mapped to phases: 0 (populated during roadmap creation)
-- Unmapped: 17 ⚠️
+- Mapped to phases: 17
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-05-08*
-*Last updated: 2026-05-08 after initial definition*
+*Last updated: 2026-05-08 after roadmap creation — all requirements mapped*
