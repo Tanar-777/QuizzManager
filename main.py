@@ -12,7 +12,11 @@ from ui.app_window import AppWindow
 
 logging.basicConfig(
     level=logging.DEBUG,
-    format="%(levelname)-8s  %(name)s — %(message)s",
+    format="%(asctime)s %(levelname)-8s  %(name)s — %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler("quizmanager_debug.log", encoding="utf-8", mode="w"),
+    ],
 )
 
 

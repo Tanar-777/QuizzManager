@@ -31,7 +31,7 @@ class FileManager:
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
                 result.append({"path": str(f), "meta": data.get("meta", {}), "name": f.stem})
-            except json.JSONDecodeError as e:
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 print(f"[QuizManager] Skipping malformed JSON: {f.name} — {e}")
             except OSError as e:
                 print(f"[QuizManager] Cannot read file: {f.name} — {e}")

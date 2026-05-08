@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
+import time
 import tkinter as tk
 from pathlib import Path
 from typing import Callable, Optional
+
+_log = logging.getLogger("quiz_perf")
 
 import customtkinter as ctk
 
@@ -22,6 +26,10 @@ _RENDERER_MAP = {
     "open": OpenRenderer,
 }
 
+# Horizontal padding inside the canvas (left + right)
+_CARD_PAD_X = 12
+_CARD_PAD_Y = 8
+
 
 class QuizView(ctk.CTkFrame):
 
@@ -33,12 +41,15 @@ class QuizView(ctk.CTkFrame):
         self._pending_last_score: Optional[tuple] = None
 
         # Progressive render state
-        self._cards: list[tuple] = []        # (ShuffledQuestion, QuestionRenderer)
+        self._cards: list[tuple] = []        # (ShuffledQuestion, QuestionRenderer, card_widget)
+        self._card_window_ids: list[int] = []  # canvas window item IDs
+        self._card_y: int = _CARD_PAD_Y       # next card y-offset in canvas coords
         self._render_queue: list = []
         self._render_job: Optional[str] = None
 
         # UI refs populated in _build()
-        self._scroll_frame: Optional[ctk.CTkScrollableFrame] = None
+        self._scroll_container: Optional[ctk.CTkFrame] = None
+        self._cards_canvas: Optional[tk.Canvas] = None
         self._loading_frame: Optional[tk.Frame] = None
         self._loading_label: Optional[ctk.CTkLabel] = None
         self._progress_bar: Optional[ctk.CTkProgressBar] = None
@@ -52,10 +63,15 @@ class QuizView(ctk.CTkFrame):
             self.after_cancel(self._render_job)
             self._render_job = None
         self._render_queue.clear()
+
+        # Destroy existing card widgets (they're children of the canvas)
+        for _sq, _renderer, card in self._cards:
+            card.destroy()
         self._cards.clear()
-        for w in self._scroll_frame.winfo_children():
-            w.destroy()
-        self._scroll_frame.grid_remove()
+        self._card_window_ids.clear()
+        self._card_y = _CARD_PAD_Y
+
+        self._scroll_container.grid_remove()
         self._loading_frame.grid(row=0, column=0, sticky="nsew")
         self._loading_label.configure(text="Chargement du quiz…", text_color=TEXT_SECONDARY)
         self._progress_bar.set(0)
@@ -81,6 +97,8 @@ class QuizView(ctk.CTkFrame):
         self._correction_mode = correction_mode
         self._pending_last_score = last_score
         self._cards.clear()
+        self._card_window_ids.clear()
+        self._card_y = _CARD_PAD_Y
         self._render_queue.clear()
 
         self._rebuild_chrome()
@@ -120,11 +138,61 @@ class QuizView(ctk.CTkFrame):
         self._progress_bar.set(0)
         # Not packed until show_loading() is called
 
-        # Scroll frame (hidden until all cards are rendered)
-        self._scroll_frame = ctk.CTkScrollableFrame(content, fg_color=BG_APP)
+        # Scroll container: canvas + scrollbar side by side.
+        # Hidden until all cards are rendered; revealed in _on_all_rendered().
+        # Using a plain canvas per card (create_window) avoids the Windows GDI
+        # 32 767-physical-pixel HWND limit that CTkScrollableFrame hits at high DPI
+        # when all cards are children of a single large tk.Frame.
+        self._scroll_container = ctk.CTkFrame(content, fg_color="transparent", corner_radius=0)
+        self._scroll_container.grid_columnconfigure(0, weight=1)
+        self._scroll_container.grid_rowconfigure(0, weight=1)
+
+        self._cards_canvas = tk.Canvas(
+            self._scroll_container, bg=BG_APP, highlightthickness=0,
+        )
+        self._cards_scrollbar = ctk.CTkScrollbar(
+            self._scroll_container, orientation="vertical",
+            command=self._cards_canvas.yview,
+        )
+        self._cards_canvas.configure(yscrollcommand=self._cards_scrollbar.set)
+
+        self._cards_canvas.grid(row=0, column=0, sticky="nsew")
+        self._cards_scrollbar.grid(row=0, column=1, sticky="ns")
+
+        self._cards_canvas.bind("<Configure>", self._on_canvas_resize)
+        # bind_all is blocked on CTkFrame widgets; call it from the plain tk.Canvas
+        self._cards_canvas.bind_all("<MouseWheel>", self._on_quiz_scroll, add="+")
 
         self._footer = ctk.CTkFrame(self, fg_color=BG_HEADER, corner_radius=0)
         self._footer.pack(fill="x")
+
+    # ── Canvas helpers ─────────────────────────────────────────────────────────
+
+    def _on_canvas_resize(self, event: tk.Event) -> None:
+        new_w = event.width - _CARD_PAD_X * 2
+        if new_w <= 0:
+            return
+        for wid in self._card_window_ids:
+            self._cards_canvas.itemconfigure(wid, width=new_w)
+        if self._card_y > _CARD_PAD_Y:
+            self._cards_canvas.configure(
+                scrollregion=(0, 0, event.width, self._card_y)
+            )
+
+    def _on_quiz_scroll(self, event: tk.Event) -> None:
+        if self._is_inside_quiz_canvas(event.widget):
+            self._cards_canvas.yview_scroll(-int(event.delta / 120), "units")
+
+    def _is_inside_quiz_canvas(self, widget) -> bool:
+        try:
+            w = widget
+            while w is not None:
+                if w is self._cards_canvas:
+                    return True
+                w = w.master
+        except Exception:
+            pass
+        return False
 
     # ── Progressive render ─────────────────────────────────────────────────────
 
@@ -134,42 +202,115 @@ class QuizView(ctk.CTkFrame):
             self._on_all_rendered()
             return
 
-        sq = self._render_queue.pop(0)
-        total = len(self._session.questions)
-        done = total - len(self._render_queue)
-        self._progress_bar.set(done / total)
-        self._loading_label.configure(
-            text=f"Chargement… {done} / {total} questions",
-            text_color=TEXT_SECONDARY,
-        )
+        t0 = time.perf_counter()
+        idx = len(self._cards)
 
-        renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
-        renderer = renderer_cls()
+        try:
+            sq = self._render_queue.pop(0)
+            total = len(self._session.questions)
+            done = total - len(self._render_queue)
+            self._progress_bar.set(done / total)
+            self._loading_label.configure(
+                text=f"Chargement… {done} / {total} questions",
+                text_color=TEXT_SECONDARY,
+            )
 
-        if self._correction_mode == "direct" and sq.question.question_type in ("mcq", "open"):
-            def make_cb(sq_=sq):
-                def on_answered(_chosen):
-                    if sq_.question.question_type == "mcq":
-                        self._session.answers[sq_.question.id] = _chosen
-                    else:
-                        self._session.answers[sq_.question.id] = -2
-                    self._maybe_finish_direct()
-                return on_answered
-            card = renderer.render(self._scroll_frame, sq, on_answered=make_cb())
-        else:
-            card = renderer.render(self._scroll_frame, sq)
+            renderer_cls = _RENDERER_MAP.get(sq.question.question_type, UnsupportedRenderer)
+            renderer = renderer_cls()
 
-        card.pack(fill="x", padx=12, pady=(0, 8))
-        self._cards.append((sq, renderer))
+            if self._correction_mode == "direct" and sq.question.question_type in ("mcq", "open"):
+                def make_cb(sq_=sq):
+                    def on_answered(_chosen):
+                        if sq_.question.question_type == "mcq":
+                            self._session.answers[sq_.question.id] = _chosen
+                        else:
+                            self._session.answers[sq_.question.id] = -2
+                        self.after(0, self._refresh_canvas_layout)
+                        self._maybe_finish_direct()
+                    return on_answered
+                card = renderer.render(self._cards_canvas, sq, on_answered=make_cb())
+            else:
+                card = renderer.render(self._cards_canvas, sq)
+
+            # Place card as an independent canvas window item.
+            # Using width=1 as placeholder — updated to real canvas width in _on_all_rendered.
+            # Each card is its own HWND (~285 px tall) so Windows GDI 32 767-px limit never applies.
+            wid = self._cards_canvas.create_window(
+                _CARD_PAD_X, self._card_y, window=card, anchor="nw", width=1,
+            )
+            self._card_window_ids.append(wid)
+            # Use reqheight with placeholder width for spacing estimate;
+            # positions are corrected in _on_all_rendered after real width is known.
+            self._card_y += max(card.winfo_reqheight(), 250) + _CARD_PAD_Y
+            self._cards.append((sq, renderer, card))
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            _log.debug(
+                "[card %03d] %s rendered in %.1fms | queue_left=%d",
+                idx, sq.question.question_type, elapsed_ms, len(self._render_queue),
+            )
+        except Exception:
+            _log.exception("[card_crash] idx=%d — continuing render loop", idx)
+
         self._render_job = self.after(0, self._render_next_card)
 
     def _on_all_rendered(self) -> None:
         self._loading_frame.grid_remove()
-        self._scroll_frame.grid(row=0, column=0, sticky="nsew", padx=(12, 0), pady=8)
-        # Force CTkScrollableFrame to recalculate its scrollregion after becoming visible.
-        # Without this, the internal canvas may not know the full content height yet
-        # (Configure events were suppressed while the frame was hidden).
+        self._scroll_container.grid(row=0, column=0, sticky="nsew", padx=(12, 0), pady=8)
         self.update_idletasks()
+
+        # Now the canvas has its real dimensions. Set card widths and recompute y positions.
+        card_w = max(self._cards_canvas.winfo_width() - _CARD_PAD_X * 2, 400)
+        for wid in self._card_window_ids:
+            self._cards_canvas.itemconfigure(wid, width=card_w)
+        # Force height recomputation with final width
+        self._cards_canvas.update_idletasks()
+
+        y = _CARD_PAD_Y
+        for wid, (_sq, _renderer, card) in zip(self._card_window_ids, self._cards):
+            self._cards_canvas.coords(wid, _CARD_PAD_X, y)
+            y += card.winfo_reqheight() + _CARD_PAD_Y
+
+        self._card_y = y
+        self._cards_canvas.configure(
+            scrollregion=(0, 0, self._cards_canvas.winfo_width(), y)
+        )
+        self.update_idletasks()
+        self._log_render_audit()
+
+    def _refresh_canvas_layout(self) -> None:
+        """Reposition cards after size changes (e.g. explanation packed on correction)."""
+        self._cards_canvas.update_idletasks()
+        y = _CARD_PAD_Y
+        for wid, (_sq, _renderer, card) in zip(self._card_window_ids, self._cards):
+            self._cards_canvas.coords(wid, _CARD_PAD_X, y)
+            y += card.winfo_reqheight() + _CARD_PAD_Y
+        self._card_y = y
+        self._cards_canvas.configure(
+            scrollregion=(0, 0, self._cards_canvas.winfo_width(), y)
+        )
+
+    def _log_render_audit(self) -> None:
+        total = len(self._cards)
+        expected = len(self._session.questions) if self._session else "?"
+        _log.info("[render_complete] cards_rendered=%d / expected=%s", total, expected)
+        canvas = self._cards_canvas
+        _log.info(
+            "  canvas  scrollregion=%s  h=%d  card_y=%d",
+            canvas.cget("scrollregion"), canvas.winfo_height(), self._card_y,
+        )
+        sample_first = self._cards[:5]
+        sample_last = self._cards[-5:] if total > 5 else []
+        for label, sample in (("first", sample_first), ("last", sample_last)):
+            for i, (_sq, _renderer, card_widget) in enumerate(sample):
+                _log.info(
+                    "  [%s card %d] mapped=%s  y=%d  h=%d  reqh=%d",
+                    label, i,
+                    card_widget.winfo_ismapped(),
+                    card_widget.winfo_y(),
+                    card_widget.winfo_height(),
+                    card_widget.winfo_reqheight(),
+                )
 
     # ── Chrome (header + footer) ──────────────────────────────────────────────
 
@@ -253,7 +394,7 @@ class QuizView(ctk.CTkFrame):
 
     def _do_correction(self) -> None:
         results = []
-        for sq, renderer in self._cards:
+        for sq, renderer, _card in self._cards:
             q = sq.question
             if q.question_type == "mcq":
                 chosen = renderer.get_answer()
@@ -280,12 +421,13 @@ class QuizView(ctk.CTkFrame):
                     "expected": q.options[0] if q.options else "",
                 })
 
+        self.after(0, self._refresh_canvas_layout)
         self._show_score(results)
         self._on_save(results)
 
     def _maybe_finish_direct(self) -> None:
         interactive_ids = {
-            sq.question.id for sq, _ in self._cards
+            sq.question.id for sq, _renderer, _card in self._cards
             if sq.question.question_type in ("mcq", "open")
         }
         if interactive_ids and interactive_ids.issubset(self._session.answers.keys()):

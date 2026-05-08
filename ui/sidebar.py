@@ -48,24 +48,49 @@ class Sidebar(ctk.CTkFrame):
             return False
         if not self._fm.is_course_folder(norm):
             return False
-        config = self._fm.load_config(norm)  # fast JSON read — keep synchronous
+        config = self._fm.load_config(norm)
         self._connected_paths.add(norm)
         self._render_course(norm, config)
-        self._scan_async(norm)
+        # Scan synchronously — avoids after() thread-scheduling issues before mainloop
+        notes: list[dict] = []
+        quizzes: list[dict] = []
+        try:
+            notes = self._fm.scan_notes(norm)
+            quizzes = self._fm.scan_quizzes(norm)
+        except Exception as e:
+            print(f"[QuizManager] Scan error for {norm}: {e}")
+        self._scan_cache[norm] = quizzes
+        print(f"[DEBUG] add_course about to fill: norm={norm} notes={len(notes)} quizzes={len(quizzes)}")
+        frame = self._quiz_frames[norm]
+        self._fill_course_content(frame, norm, notes, quizzes)
+        print(f"[DEBUG] fill done | mapped={frame.winfo_ismapped()} children={len(frame.winfo_children())} reqh={frame.winfo_reqheight()}")
         return True
 
     def _scan_async(self, norm: str) -> None:
         import threading
 
         def run():
-            notes = self._fm.scan_notes(norm)
-            quizzes = self._fm.scan_quizzes(norm)
+            notes: list[dict] = []
+            quizzes: list[dict] = []
+            try:
+                notes = self._fm.scan_notes(norm)
+                quizzes = self._fm.scan_quizzes(norm)
+            except Exception as e:
+                print(f"[QuizManager] Scan error for {norm}: {e}")
             self._scan_cache[norm] = quizzes
             if norm in self._quiz_frames:
                 frame = self._quiz_frames[norm]
-                frame.after(0, lambda: self._fill_course_content(frame, norm, notes, quizzes))
+                # Use Sidebar's after() — safer for cross-thread scheduling on Windows
+                self.after(0, lambda: self._fill_course_content(frame, norm, notes, quizzes))
 
         threading.Thread(target=run, daemon=True).start()
+
+    def refresh_course(self, path: str) -> None:
+        """Re-scan a connected course and update the sidebar."""
+        norm = str(Path(path).resolve())
+        if norm in self._connected_paths:
+            self._scan_cache.pop(norm, None)
+            self._scan_async(norm)
 
     def load_settings(self, settings: dict) -> None:
         self._settings_panel.load_settings(settings)
@@ -199,6 +224,7 @@ class Sidebar(ctk.CTkFrame):
 
     def _fill_course_content(self, frame: ctk.CTkFrame, course_path: str,
                               notes: list[dict], quizzes: list[dict]):
+        print(f"[DEBUG] _fill_course_content called: notes={len(notes)} quizzes={len(quizzes)} frame={frame}")
         for w in frame.winfo_children():
             w.destroy()
 
