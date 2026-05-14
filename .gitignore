@@ -29,6 +29,8 @@ htmlcov/
 Thumbs.db
 
 # Claude Code / Superpowers (local tooling artifacts)
+.claude/
+.superpowers/
 .worktrees/
 worktrees/
 
